@@ -4,7 +4,7 @@ export const profile = {
   tagline: '가져다 쓰는 개발자가 아니라, 만들어 이해하는 개발자가 되겠습니다.',
   github: 'https://github.com/Byungcoco',
   email: 'dzzzing@naver.com',
-  showEmail: false, // 지원 기간 동안 메인 페이지에서 이메일 숨김 (다시 보이려면 true)
+  showEmail: true, // 메인 페이지 이메일 표시 (지원 기간에 숨기려면 false)
   techDoc: '/docs/kang-byungjun-techdoc.pdf',
 };
 
