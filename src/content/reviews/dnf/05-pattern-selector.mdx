@@ -1,0 +1,360 @@
+---
+project: dnf
+order: 5
+title: 패턴 선택기 · 중복 없는 순환
+topic: 보스 AI
+chips: [Weighted Random, Shuffle Bag, Function Pointer Registry, std::erase_if, std::mt19937]
+lineage:
+  label: 뮬렛 매드잭 모작 — 보스 AI
+  href: /reviews/mullet/04-boss-ai/
+---
+import Chips from '../../../components/Chips.astro';
+import Editor from '../../../components/Editor.astro';
+import Tabs from '../../../components/Tabs.astro';
+import Tab from '../../../components/Tab.astro';
+
+## 1. 개요
+
+<Chips items={frontmatter.chips} />
+
+보스가 자리 잡기를 끝낼 때마다 다음 패턴 하나를 고르는 선택기입니다. 패턴 테이블의 항목은 패턴 ID, 강·중·약 카테고리, 가중치, 조건, 끼어들기 조건, 우선순위, 한 번만 쓰기 여부를 가집니다.
+
+선택 규칙은 세 가지입니다. **끼어들기 조건이 참이면 그 패턴을 바로 쓰고**, 그렇지 않으면 **직전과 같은 카테고리를 피하고**, **한 바퀴(라운드) 안에서 이미 쓴 패턴을 다시 쓰지 않습니다.** 남은 후보 중에서는 가중치 랜덤으로 뽑습니다.
+
+## 2. 문제
+
+> 이전 프로젝트의 보스는 가중치 랜덤만 썼습니다. 운이 나쁘면 같은 강공격이 연달아 나오거나, 어떤 패턴이 한참 동안 나오지 않았습니다. 원작 보스처럼 "패턴이 골고루, 그러나 예측할 수 없게" 나오려면 이미 쓴 패턴을 기억해야 했습니다. 동시에, 조건 때문에 후보가 모두 빠지는 경우에도 보스가 멈추면 안 됐습니다.
+
+## 3. 구조 요약
+
+선택 한 번은 네 단계를 거칩니다.
+
+<div class="tbl">
+
+| 단계 | 함수 | 하는 일 |
+| --- | --- | --- |
+| 1 | `Fill_Eligible` | 한 번만 쓰는 패턴 중 이미 쓴 것, 조건(AND)이 하나라도 거짓인 것 제외 |
+| 2 | `Find_Trigger` | 끼어들기 조건이 참인 것 중 우선순위가 가장 높은 것 (동률이면 먼저 나온 것) |
+| 3 | `Filter_Rotation` | 규칙을 Strict → IgnoreRound → IgnoreAll 순으로 완화하며 후보 추림 |
+| 4 | `Pick_Weighted` → `Record` | 가중치 랜덤, 사용 기록, 카테고리 한 바퀴가 끝나면 그 카테고리만 초기화 |
+
+</div>
+
+조건은 이름으로 데이터에 적고, 선택기를 만들 때 함수 포인터로 한 번만 바꿔 둡니다(`CConditionRegistry`). 매 선택마다 문자열로 함수를 찾지 않고, 없는 조건 이름은 보스를 만드는 시점에 오류로 걸러집니다.
+
+## 4. 코드 리뷰
+
+<Tabs labels={['선택 흐름', '후보 · 끼어들기', '규칙 완화', '가중치', '라운드 기록', '조건 바인딩']}>
+<Tab>
+
+#### A. 끼어들기 → 순환
+
+<Editor file="CPatternSelector.cpp" fn="Select(...)">
+
+```cpp
+std::optional<size_t> CPatternSelector::Select(const SELECT_CONTEXT& context, std::mt19937& rng)
+{
+	if (m_vecEntries.empty())
+		return std::nullopt;
+
+	// OnceInRound와 조건 검사
+	Fill_Eligible(context);
+
+	// 끼어들기 조건이 참인것 조사
+	std::optional<size_t> result = Find_Trigger(context);
+	if (result.has_value())
+	{
+		// 기록하기
+		Record(result.value());
+		return result;
+	}
+
+	// 필터링된 후보군을 m_vecRotation에 복사하고 각 State마다 도출되는 결과가 있는지 확인
+	constexpr ROTATE_RULE arrRules[]{ ROTATE_RULE::Strict, ROTATE_RULE::IgnoreRound, ROTATE_RULE::IgnoreAll };
+	for (ROTATE_RULE rule : arrRules)
+	{
+		Filter_Rotation(rule);
+		if (m_vecRotation.empty())
+			continue;
+
+		// 난수로 뽑기
+		const size_t iPick = Pick_Weighted(rng);
+		Record(iPick);
+		return iPick;
+	}
+
+	// 아무것도 안된다면 보스 재정빈
+	return std::nullopt;
+}
+```
+
+</Editor>
+
+선택기는 패턴을 실행하지 않고 **테이블 인덱스만** 돌려줍니다. 보스의 자리 잡기 상태가 그 인덱스로 패턴 데이터를 찾아 실행합니다. 그래서 선택기만 따로 떼어 검증할 수 있습니다. 툴의 보스 검사 패널에서 테스트 항목과 문맥(체력 비율, 플레이어 거리), 시드를 넣고 1만 회를 돌려 패턴별 횟수, 같은 카테고리 연속 횟수, 한 번만 패턴의 중복을 집계합니다.
+
+난수 엔진은 선택기가 갖지 않고 방에서 빌려 씁니다. 선택기 안에 엔진이 따로 있으면, 같은 시드로 돌려도 다른 곳의 난수 사용 순서와 어긋날 수 있기 때문입니다.
+
+</Tab>
+<Tab>
+
+#### A. 자격 있는 후보
+
+<Editor file="CPatternSelector.cpp" fn="Fill_Eligible(...)">
+
+```cpp
+void CPatternSelector::Fill_Eligible(const SELECT_CONTEXT& context)
+{
+	// 후보 index 버퍼 초기화
+	size_t iSize = m_vecEntries.size();
+	m_vecCandidates.clear();
+	m_vecCandidates.resize(iSize);
+	for (size_t i = 0; i < iSize; ++i)
+		m_vecCandidates[i] = i;
+
+	std::erase_if(m_vecCandidates, [this, &context](const size_t value)->bool {
+		// 이미 쓴 한번만! 패턴 제외
+		if (m_vecEntries[value].isOnce && m_vecOnceUsed[value])
+			return true;
+
+		// 아니라면 조건이 하나라도 거짓이라면 제외
+		for (const BOUND_CONDITION& tRequire : m_vecBounds[value].vecRequires)
+		{
+			if (tRequire.pFunc(context, tRequire.fParam) == false)
+				return true;
+		}
+
+		return false;
+		});
+}
+```
+
+</Editor>
+
+후보는 패턴 데이터가 아니라 **인덱스 벡터**입니다. 패턴 항목은 문자열을 가진 큰 구조체라, 복사하지 않고 인덱스만 걸러냅니다. 버퍼는 멤버라서 `clear()` 후 재사용하므로, 선택할 때마다 할당이 일어나지 않습니다.
+
+#### B. 우선순위 끼어들기
+
+<Editor file="CPatternSelector.cpp" fn="Find_Trigger(...)">
+
+```cpp
+std::optional<size_t> CPatternSelector::Find_Trigger(const SELECT_CONTEXT& context) const
+{
+	if (m_vecCandidates.empty())
+		return std::nullopt;
+
+	std::optional<size_t> best{std::nullopt};
+	for (const size_t i : m_vecCandidates)
+	{
+		const PATTERN_ENTRY& entry = m_vecEntries[i];
+		const BOUND_ENTRY& bound = m_vecBounds[i];
+		
+		// 트리거 없으면
+		if (bound.trigger.has_value() == false)
+			continue;
+
+		// best의 우선순위보다 낮다면
+		if (best.has_value() && entry.iPriority <= m_vecEntries[best.value()].iPriority)
+			continue;
+
+		// 해당 trigger가 참이라면
+		if (bound.trigger->pFunc(context, bound.trigger->fParam))
+			best = i;
+	}
+	return best;
+}
+```
+
+</Editor>
+
+체력 50% 같은 끼어들기 패턴은 한 번만 쓰기와 함께 씁니다. 우선순위 비교를 조건 함수 호출보다 먼저 해서, 이미 더 높은 후보가 있으면 조건 함수를 부르지 않습니다. 비교를 `<=`로 해서 우선순위가 같으면 테이블에서 먼저 나온 항목이 이깁니다. 기획자가 테이블 순서로 동률을 정할 수 있게 한 규칙입니다.
+
+</Tab>
+<Tab>
+
+#### A. 막히면 규칙을 하나씩 푼다
+
+<Editor file="CPatternSelector.cpp" fn="Filter_Rotation(...)">
+
+```cpp
+void CPatternSelector::Filter_Rotation(ROTATE_RULE eRule)
+{
+	m_vecRotation = m_vecCandidates;
+		
+	std::erase_if(m_vecRotation, [this, eRule](const size_t value)->bool {
+		// 끼어들기 조건이 있던애들은 제외
+		if (m_vecBounds[value].trigger.has_value())
+			return true;
+
+		// 직전 카테고리와 겹치는것 제외
+		if (eRule != ROTATE_RULE::IgnoreAll && m_vecEntries[value].eCategory == m_eLastCategory)
+			return true;
+
+		// 이번 Round에 쓴것 제외
+		if (eRule == ROTATE_RULE::Strict && m_vecUsedInRound[value])
+			return true;
+
+		return false;
+		});
+}
+```
+
+</Editor>
+
+세 규칙은 점점 느슨해집니다.
+
+- **Strict**: 직전 카테고리 제외 + 이번 라운드에 쓴 패턴 제외
+- **IgnoreRound**: 직전 카테고리만 제외
+- **IgnoreAll**: 아무것도 제외하지 않음
+
+체력 조건 때문에 강공격 하나만 남는 경우처럼, 엄격한 규칙으로는 후보가 0개가 될 수 있습니다. 그때 보스가 멈추지 않도록 "같은 카테고리 연속 금지"를 가장 마지막까지 지키고, 그래도 없으면 반복을 허용합니다. 끼어들기 패턴은 어떤 규칙에서도 순환 후보에 들어가지 않습니다.
+
+</Tab>
+<Tab>
+
+#### A. 누적 가중치 뽑기
+
+<Editor file="CPatternSelector.cpp" fn="Pick_Weighted(...)">
+
+```cpp
+const size_t CPatternSelector::Pick_Weighted(std::mt19937& rng) const
+{
+	// 호출자 쪽에서 체크하지만 만약 순서가 바뀌게 될경우를 생각
+	assert(m_vecRotation.empty() == false);
+
+	uint32_t itotalWeight{ 0 };
+	// 검출된 것 중 가중치 합
+	for (const auto index : m_vecRotation)
+		itotalWeight += m_vecEntries[index].iWeight;
+
+	std::uniform_int_distribution<uint32_t> dist(0, itotalWeight - 1);
+	uint32_t random = dist(rng);
+	for (const auto index : m_vecRotation)
+	{
+		if (random < m_vecEntries[index].iWeight)
+			return index;
+
+		random -= m_vecEntries[index].iWeight;
+	}
+
+	assert(false && "CPatternSelector::Pick_Weighted, 가중치 합 계산 오류 발생");
+	return m_vecRotation.back();
+}
+```
+
+</Editor>
+
+`[0, 합-1]`에서 정수 하나를 뽑고 가중치를 하나씩 빼며 내려갑니다. 가중치 3, 1, 1이면 0~2가 첫 패턴, 3이 둘째, 4가 셋째입니다. 가중치 0은 선택기를 만들 때 거절합니다. 0이 섞이면 후보가 있는데도 합이 0이 되어 분포 범위가 `[0, -1]`로 깨지기 때문입니다.
+
+</Tab>
+<Tab>
+
+#### A. 카테고리 단위 라운드
+
+<Editor file="CPatternSelector.cpp" fn="Record(...)">
+
+```cpp
+void CPatternSelector::Record(size_t iIndex)
+{
+	assert(m_vecEntries.size() > iIndex);
+
+	if (m_vecEntries[iIndex].isOnce)
+		m_vecOnceUsed[iIndex] = true;
+
+	m_vecUsedInRound[iIndex] = true;
+	m_eLastCategory = m_vecEntries[iIndex].eCategory;
+
+	// Once를 제외한 해당 카테고리의 반복되야하는 패턴들이 모두 사용됬다면 다시 초기화
+	PATTERN_CATEGORY eCategory = m_vecEntries[iIndex].eCategory;
+	for (size_t i = 0; i < m_vecEntries.size(); ++i)
+	{
+		// 카테고리 다른거 제외
+		if (m_vecEntries[i].eCategory != eCategory)
+			continue;
+
+		// 끼어들기 제외
+		if (m_vecEntries[i].trigger.has_value())
+			continue;
+
+		// 한번만 나와야하는 패턴이 이미 쓰기 까지했다면
+		if (m_vecEntries[i].isOnce && m_vecOnceUsed[i])
+			continue;
+
+		// m_vecUsedInRound가 모두 true라면
+		if (m_vecUsedInRound[i] == false)
+			return;
+	}
+
+	// 정리해준다.
+	for(size_t i=0; i < m_vecEntries.size(); ++i)
+	{
+		if (eCategory == m_vecEntries[i].eCategory)
+			m_vecUsedInRound[i] = false;
+	}
+}
+```
+
+</Editor>
+
+라운드는 테이블 전체가 아니라 **카테고리별로** 돕니다. 테이블 전체로 돌면 약공격이 많은 보스는 강공격을 다 쓴 뒤 약공격만 남아, 결국 같은 카테고리 연속 금지에 막혀 규칙이 계속 완화됩니다. 카테고리마다 따로 초기화하면 강·중·약이 각자 한 바퀴씩 돌면서 섞입니다.
+
+이미 쓴 한 번만 패턴과 끼어들기 패턴은 "한 바퀴 다 돌았는가" 판단에서 뺍니다. 빼지 않으면 다시 나올 수 없는 패턴 때문에 라운드가 영원히 끝나지 않습니다.
+
+</Tab>
+<Tab>
+
+#### A. 이름 → 함수 포인터
+
+<Editor file="CPatternSelector.cpp" fn="Create(...)">
+
+```cpp
+std::optional<CPatternSelector> CPatternSelector::Create(std::vector<PATTERN_ENTRY> vecEntries,
+	const CConditionRegistry& registry,
+	std::string* pOutError)
+{
+	// ... 코드 중략 (빈 테이블, 빈 ID, 가중치 0, 카테고리 검사)
+		if (entry.trigger.has_value())
+		{
+			if (CONDITION_FUNC pFunc = registry.Find(entry.trigger->strName))
+			{
+				result.m_vecBounds[i].trigger.emplace(BOUND_CONDITION{ pFunc, entry.trigger->fParam });
+			}
+			else
+			{
+				if (pOutError)
+					*pOutError
+					= "CPatternSelector::Create Failed at filling the trigger, registry cant finded. id: "
+					+ entry.strPatternID
+					+ " // name: "
+					+ entry.trigger->strName;
+				return std::nullopt;
+			}
+		}
+	// ... 코드 중략 (vecRequires도 같은 방식으로 바인딩)
+
+	// 상태 버퍼 초기화
+	result.m_vecUsedInRound.assign(iSize, false);
+	result.m_vecOnceUsed.assign(iSize, false);
+	return std::optional<CPatternSelector>(std::move(result));
+}
+```
+
+</Editor>
+
+데이터에는 `"HpBelow", 0.5` 같은 이름과 인자만 적습니다. 조건 함수는 `bool(*)(const SELECT_CONTEXT&, float)` 형태의 함수 포인터로 통일해, 캡처가 필요 없는 조건은 `std::function`의 할당 없이 바로 호출합니다. 원본 데이터(`m_vecEntries`)와 바인딩 결과(`m_vecBounds`)를 같은 인덱스의 다른 벡터로 나눠서, 데이터 구조체에 실행용 포인터가 섞이지 않게 했습니다.
+
+</Tab>
+</Tabs>
+
+## 5. 피드백
+
+**분포 검사에서 약 카테고리가 굶는 문제가 나왔습니다.** 강 2개, 중 2개, 약 2개(멀리 있을 때만 쓰는 P7, 가까이 있을 때만 쓰는 P12), 체력 끼어들기 2개로 테이블을 만들고, 플레이어가 가까운 문맥에서 1만 회를 돌렸습니다. 재현성과 같은 카테고리 연속 0회는 통과했지만, 약 패턴 P12는 1만 회 중 **1회**만 나왔습니다.
+
+원인은 `Record()`의 라운드 완료 판단입니다. 약 카테고리가 한 바퀴 돌았는지 볼 때, 지금 조건이 거짓이라 후보에서 빠진 P7까지 "아직 안 쓴 패턴"으로 셉니다. P7은 플레이어가 가까우면 절대 선택되지 않으므로 약 라운드가 끝나지 않고, P12는 "이번 라운드에 쓴 패턴"으로 계속 남습니다. 그런데 강·중 카테고리만으로도 Strict 규칙의 후보가 항상 있어서, P12를 다시 허용하는 IgnoreRound 단계까지 내려가지 않습니다.
+
+규칙 하나하나는 맞지만, **자격 조건과 라운드 기록이 서로 다른 집합을 기준으로 삼아** 생긴 문제입니다. 라운드 완료를 "이번 선택의 자격 후보 중 안 쓴 것이 있는가"로 판단하도록 바꾸는 것을 다음 수정으로 남겨 두었습니다.
+
+남은 개선점입니다.
+
+- 위의 약 카테고리 굶음 수정.
+- `Record()`는 선택할 때마다 테이블 전체를 훑습니다. 패턴이 수십 개라 문제는 없지만, 카테고리별 "남은 개수"를 세어 두면 한 번의 감소로 판단할 수 있습니다.
+- 조건 문맥(`SELECT_CONTEXT`)은 체력 비율, 틱, 가장 가까운 플레이어 거리 세 가지뿐입니다. 플레이어 수나 기믹 게이지 같은 조건이 필요해지면 문맥을 늘려야 합니다.

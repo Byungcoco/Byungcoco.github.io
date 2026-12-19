@@ -1,0 +1,322 @@
+---
+project: dnf
+order: 7
+title: 판정 책임 분리 · 줍기 · 기믹
+topic: 네트워크 판정
+chips: [Client-Side Hit, Server Confirm, Cumulative Value, Claim Tick, Boss Gimmick]
+lineage:
+  label: 듀엣 나이트 어비스 모작 — 판정 시스템
+  href: /reviews/duet/04-judgement/
+---
+import Chips from '../../../components/Chips.astro';
+import Editor from '../../../components/Editor.astro';
+import Tabs from '../../../components/Tabs.astro';
+import Tab from '../../../components/Tab.astro';
+
+## 1. 개요
+
+<Chips items={frontmatter.chips} />
+
+두 명이 TCP 서버에 붙어 같은 보스와 싸울 때, **누가 무엇을 판정하는지**를 정한 구조입니다. 원칙은 하나입니다. **결과를 보는 쪽 하나만 판정합니다.**
+
+- 장판에 맞았는지는 맞는 사람의 클라이언트가 판정합니다.
+- 보스를 때렸는지는 때린 사람의 클라이언트가 판정하고, 서버는 누적 피해만 받습니다.
+- 바닥의 구슬은 클라이언트가 닿은 것을 감지해 신청하고, 두 사람이 동시에 닿을 수 있으므로 서버가 한 명에게 확정합니다.
+
+## 2. 문제
+
+> 서버가 모든 피격을 판정하면, 클라이언트 화면에서는 분명히 장판을 피했는데 핑만큼 늦은 서버 위치 기준으로 맞는 일이 생깁니다. 반대로 모든 것을 클라이언트에 맡기면, 하나뿐인 구슬을 두 사람이 동시에 주워 둘 다 회복합니다. 판정마다 "결과가 한 사람에게만 영향을 주는가, 둘이 다투는가"를 기준으로 판정 위치를 나눠야 했습니다.
+
+## 3. 구조 요약
+
+<div class="tbl">
+
+| 대상 | 판정 | 확정 | 서버로 가는 값 |
+| --- | --- | --- | --- |
+| 장판 피격 | 맞는 사람의 클라이언트 | 같은 클라이언트 | 없음 (체력만 동기화) |
+| 보스 피격 | 때린 사람의 클라이언트 | 서버가 늘어난 만큼 반영 | 누적 피해 `BOSS_DMG` |
+| 구슬 줍기 | 닿은 사람의 클라이언트 (감지) | 서버 (먼저 신청한 사람) | 구슬 ID `PICKUP_CLAIM` + 신청 틱 `INPUT_TICK` |
+| 기믹 게이지 | 서버의 보스 | 서버 | 없음 (이벤트로 알림) |
+
+</div>
+
+이 구조에서 SharedLib는 판정 함수(장판 모양, 구슬 접촉)와 확정 규칙(방의 줍기·피해 처리)을 모두 가지고, 클라이언트와 서버는 같은 함수를 각자 위치에서 부릅니다. 클라이언트 연결 코드, 줍기·기믹 코드는 AI 코딩 도구가 작성하고, 판정 위치와 확정 규칙을 정한 뒤 리뷰했습니다.
+
+## 4. 코드 리뷰
+
+<Tabs labels={['장판 피격', '보스 피격', '줍기 신청', '줍기 확정', '고통 기믹']}>
+<Tab>
+
+#### A. 놓친 틱까지 판정
+
+<Editor file="CPiuArena.cpp" fn="Update_Hazards(...)">
+
+```cpp
+void CPiuArena::Update_Hazards(float DT)
+{
+	const std::optional<PLAYER_VIEW>	optMe	= Get_LocalView();
+	const uint8_t						iMySlot	= Get_MySlot();
+
+	for (HAZARD_VIEW& tView : m_vecHazards)
+	{
+		tView.fAge += DT;
+		// ... 코드 중략 (취소된 장판은 사라지는 연출만)
+
+		/* 이번 프레임 사이에 지나간 틱을 하나씩 (프레임이 33ms보다 길어도 판정 틱을 놓치지 않게) */
+		const int32_t iNowTick = static_cast<int32_t>(tView.fAge / TICK_SEC);
+		for (int32_t i = tView.iLastTick + 1; i <= iNowTick; ++i)
+		{
+			const uint32_t iTick = static_cast<uint32_t>(i);
+
+			/* 추적 (D36) : 대상의 내 화면 위치를 따라가다 iTrackTicks에 고정 */
+			// ... 코드 중략 (Update_TrackedCenter로 중심 갱신)
+
+			/* 판정은 내 캐릭터만 (D14). 나에게 안 보이는 장판은 나를 때리지 않음 */
+			if (optMe && iMySlot != Shared::INVALID_SLOT && Is_VisibleToMe(tView.iVisibleMask))
+			{
+				const Shared::HAZARD_TARGET tTarget{ optMe->vPos, PLAYER_RADIUS, optMe->fHeight };
+				if (Shared::Is_HitByHazard(*tView.pHazard, tView.tGeometry, iTick, tTarget))
+					Apply_Damage(tView.pHazard->tData.fDamage);
+			}
+		}
+		tView.iLastTick = (std::max)(tView.iLastTick, iNowTick);
+	}
+	// ... 코드 중략 (끝난 장판 정리)
+}
+```
+
+</Editor>
+
+클라이언트는 장판이 생긴 뒤 흐른 시간을 틱으로 바꾸고, **지난 프레임 이후 지나간 틱을 하나씩** 판정합니다. 장판의 타격 틱은 한 틱뿐일 수 있어서, 프레임이 33ms보다 길어 틱을 건너뛰면 그대로 피한 것이 됩니다. 이 루프 덕분에 프레임이 떨어져도 맞아야 할 틱은 빠지지 않습니다.
+
+판정 대상은 **내 캐릭터뿐**입니다. 상대 캐릭터는 내 화면에서 핑만큼 늦은 위치에 있으므로, 상대의 피격은 상대 클라이언트가 자기 화면으로 판정합니다. 보이는 대상 마스크(`iVisibleMask`)로 특정 플레이어에게만 보이는 장판도 같은 규칙으로 처리합니다.
+
+</Tab>
+<Tab>
+
+#### A. 클라이언트: 누적값만 올린다
+
+<Editor file="CPiuArena.cpp" fn="Update_BossHit()">
+
+```cpp
+void CPiuArena::Update_BossHit()
+{
+	/* 내 anim 값이 바뀌었고 평타 상태면 = 한 타가 막 시작됨 (CPlayerState::Play_Clip이 씀) */
+	// ... 코드 중략 (공격 시작 감지, 보스 생존·높이 확인)
+
+	/* 바라보는 쪽 앞에 있는지 (원본 그림은 오른쪽을 봄. 왼쪽을 보면 RIGHT 축이 -X) */
+	const bool	isLeft	= m_pLocalPlayer->Get_Component<CTransform>()->Get_State_ToStore(STATE::RIGHT).x < 0.f;
+	const float	fFront	= (m_vBossPos.fX - optMe->vPos.fX) * (isLeft ? -1.f : 1.f);
+	if (fFront < -HIT_BACK || fFront > HIT_FRONT) return;
+	if (std::abs(m_vBossPos.fY - optMe->vPos.fY) > HIT_DEPTH) return;
+
+	/* 누적값이라 같은 값이 여러 번 가도 서버는 늘어난 만큼만 반영 (E0) */
+	m_varBossDamage += BOSS_HIT_DAMAGE;
+}
+```
+
+</Editor>
+
+#### B. 서버: 늘어난 만큼만
+
+<Editor file="CRoom.cpp" fn="Process_BossDamage()">
+
+```cpp
+void CRoom::Process_BossDamage()
+{
+	for (uint8_t iSlot = 0; iSlot < MAX_PLAYERS; ++iSlot)
+	{
+		if (m_arrJoined[iSlot] == false)
+			continue;
+
+		const uint32_t iTotal = m_arrInputs[iSlot].iBossDamageTotal;
+		if (iTotal <= m_arrDamageApplied[iSlot])
+			continue;           // 줄어든 값(재접속 등)은 무시. 늘어난 만큼만
+
+		const uint32_t iDelta = iTotal - m_arrDamageApplied[iSlot];
+		m_arrDamageApplied[iSlot] = iTotal;
+		if (m_pBoss)
+			m_pBoss->Apply_Damage(static_cast<float>(iDelta));
+	}
+}
+```
+
+</Editor>
+
+클라이언트는 "이번에 10 때렸다"가 아니라 "지금까지 총 N 때렸다"를 동기화 변수로 보냅니다. 서버는 슬롯마다 마지막으로 반영한 누적값을 기억하고, **늘어난 차이만** 보스에 줍니다.
+
+동기화 변수는 최신값만 의미가 있는 값입니다. 같은 값이 두 번 도착하면 차이가 0이라 아무 일도 없고, 중간 값을 건너뛰어 마지막 값만 도착해도 차이가 한 번에 반영되어 총 피해는 같습니다. 이벤트 방식으로 "때렸다"를 보냈다면 중복과 누락을 따로 처리해야 했습니다. 새로 접속한 슬롯은 누적값을 0부터 다시 셉니다.
+
+</Tab>
+<Tab>
+
+#### A. 감지는 내 화면 기준
+
+<Editor file="CPiuArena.cpp" fn="Update_Pickups(...), Get_EstimatedRoomTick()">
+
+```cpp
+void CPiuArena::Update_Pickups(float DT)
+{
+	// ... 코드 중략
+	for (PICKUP_VIEW& tView : m_vecPickups)
+	{
+		tView.fAge += DT;
+
+		if (tView.isClaimed || !optMe || iMySlot == Shared::INVALID_SLOT || !Is_VisibleToMe(tView.iVisibleMask)) continue;
+		if (tView.fAge < PICKUP_FLIGHT_SEC) continue;		/* 날아가는 동안은 못 주움 */
+		if (m_fReviveLeft > 0.f) continue;
+
+		/* 감지는 내 위치로, 확정은 서버 (D37) : 신청 ID와 그때의 방 틱을 변수로 보냄 */
+		if (Shared::Is_TouchingPickup(*tView.pPickup, tView.vPos, optMe->vPos, PLAYER_RADIUS))
+		{
+			tView.isClaimed		= true;
+			m_varInputTick		= Get_EstimatedRoomTick();
+			m_varPickupClaim	= tView.iId;
+		}
+	}
+	// ... 코드 중략 (서버 확정이 끝내 오지 않은 물체 정리)
+}
+
+uint32_t CPiuArena::Get_EstimatedRoomTick() const
+{
+	/* 마지막으로 받은 방 틱 + 그 뒤 지난 시간. 전송 지연만큼 서버보다 늦음 = 내 화면 기준 시각 (D37) */
+	return m_iSeenRoomTick + static_cast<uint32_t>((m_fTime - m_fSeenRoomTickTime) / TICK_SEC);
+}
+```
+
+</Editor>
+
+클라이언트는 구슬에 닿으면 구슬 ID와 **닿은 순간의 방 틱**을 보냅니다. 이 틱은 마지막으로 받은 서버 틱에 그 뒤 흐른 시간을 더한 추정값이라, 서버보다 전송 지연만큼 늦습니다. 즉 "내 화면에서 닿은 시각"입니다.
+
+신청한 구슬은 바로 화면에서 숨기지 않고 `isClaimed`만 표시해 다시 신청하지 않게 합니다. 서버의 확정(획득·만료 이벤트)이 오면 그때 지웁니다.
+
+</Tab>
+<Tab>
+
+#### A. 도착 시각이 아니라 신청 틱으로
+
+<Editor file="CRoom.cpp" fn="Try_Pickup(...)">
+
+```cpp
+bool CRoom::Try_Pickup(uint8_t iSlot, uint32_t iPickupId, uint32_t iClaimTick)
+{
+	if (iSlot >= MAX_PLAYERS || m_arrJoined[iSlot] == false || iPickupId == 0)
+		return false;
+
+	auto itr = std::find_if(m_vecPickups.begin(), m_vecPickups.end(),
+		[iPickupId](const PICKUP_INSTANCE& pickup) { return pickup.iId == iPickupId; });
+	if (itr == m_vecPickups.end())
+		return false;           // 이미 누가 가졌거나 사라짐. 신청 변수가 계속 오므로 조용히 무시
+
+	if ((itr->iVisibleMask & (1u << iSlot)) == 0)
+		return false;
+
+	// 도착 시각이 아니라 신청 틱으로 판단 (D37)
+	const uint32_t iLifeTicks = itr->pPreset->iLifeTicks;
+	if (iLifeTicks > 0 && iClaimTick >= itr->iStartTick + iLifeTicks)
+		return false;
+
+	Push_Event(PICKUP_TAKEN_EVENT{ itr->iId, iSlot });
+	if (itr->bFromBoss)
+		m_vecBossNotices.push_back(PICKUP_TAKEN_NOTICE{ itr->iTag, itr->iId, iSlot });
+
+	m_vecPickups.erase(itr);
+	return true;
+}
+```
+
+</Editor>
+
+서버는 위치를 다시 검사하지 않고, **신청 틱이 구슬 수명 안인가**만 봅니다. 수명 마지막 순간에 클라이언트 화면에서 주웠는데 신청이 늦게 도착하면, 도착 시각 기준으로는 이미 만료라서 억울하게 놓칩니다. 그래서 방은 구슬을 수명이 끝나도 바로 지우지 않고 여유 시간(기본 150ms)만큼 더 들고 있다가, 그동안 도착한 신청을 신청 틱 기준으로 받아 줍니다.
+
+같은 틱에 두 사람이 신청하면, 방의 `Step()` 맨 앞에서 슬롯 순서로 처리하므로 낮은 슬롯이 가집니다. 진 쪽은 구슬이 이미 목록에 없어서 조용히 무시되고, 획득 이벤트를 받아 화면에서 지웁니다.
+
+</Tab>
+<Tab>
+
+원작 '저주받은 피우'의 고통 기믹입니다. 보스가 일정 간격으로 두 플레이어의 체력을 10%씩 흡수하고, 흡수한 만큼 피 구슬이 플레이어 주변에 떨어집니다. 주우면 회복하고, 놓친 구슬은 보스의 게이지가 되어 가득 차면 두 사람 모두 둔화와 연타 해제 디버프에 걸립니다.
+
+#### A. 알림으로 결과를 받는다
+
+<Editor file="BossGimmicks.cpp" fn="CPainGimmick::Step, Handle_Notices">
+
+```cpp
+void CPainGimmick::Step(BOSS_CONTEXT& tCtx, bool bActive)
+{
+	// 결과는 그로기 중에도 받는다 (구슬 수명은 보스 상태와 상관없이 흐른다)
+	Handle_Notices(tCtx);
+
+	if (bActive == false)
+		return;
+	// ... 코드 중략 (첫 흡수 지연, 흡수 간격)
+	Drain_Players(tCtx);
+}
+
+void CPainGimmick::Handle_Notices(BOSS_CONTEXT& tCtx)
+{
+	if (tCtx.Input.pNotices == nullptr)
+		return;
+
+	for (const BOSS_NOTICE& notice : *tCtx.Input.pNotices)
+	{
+		const PICKUP_EXPIRED_NOTICE* pExpired = std::get_if<PICKUP_EXPIRED_NOTICE>(&notice);
+		if (pExpired == nullptr || pExpired->iTag != TAG)
+			continue;           // 주운 것(TAKEN)은 회복이 끝이라 기믹이 할 일 없음
+
+		// 놓친 구슬 = 보스가 흡수
+		++m_iGauge;
+		tCtx.vecOutEvents.push_back(GIMMICK_GAUGE_EVENT{ GIMMICK_ID, m_iGauge, m_tData.iMaxGauge });
+		if (m_iGauge < m_tData.iMaxGauge)
+			continue;
+
+		// ... 코드 중략 (참가자 전원 마스크로 PLAYER_DEBUFF_EVENT, 게이지 0으로)
+	}
+}
+```
+
+</Editor>
+
+기믹은 구슬을 직접 만들지 않고 방에 **생성 요청**을 보냅니다. 요청에 기믹 태그(`TAG = 1`)를 붙이면, 방이 그 구슬의 획득·만료를 알림으로 돌려줄 때 같은 태그가 붙어 옵니다. 기믹은 구슬 목록을 들고 있지 않고, 자기 태그가 붙은 만료 알림만 세면 됩니다.
+
+#### B. 화면에서 고르게 흩뿌리기
+
+<Editor file="BossGimmicks.cpp" fn="CPainGimmick::Pick_Landing(...)">
+
+```cpp
+VEC2 CPainGimmick::Pick_Landing(BOSS_CONTEXT& tCtx, VEC2 vPlayerPos)
+{
+	// 정규화 바닥 공간에서 고리 모양으로 고르고 월드로 되돌린다 (화면에서 플레이어 둘레로 고르게 보이게)
+	std::uniform_real_distribution<float> angleDist(0.f, 2.f * PI);
+	std::uniform_real_distribution<float> radiusDist(m_tData.fScatterMin, m_tData.fScatterMax);
+
+	constexpr int MAX_TRY = 8;
+	for (int i = 0; i < MAX_TRY; ++i)
+	{
+		const float fAngle = angleDist(tCtx.Rng);
+		const float fRadius = radiusDist(tCtx.Rng);
+		const VEC2 vCandidate = vPlayerPos + From_FloorSpace(VEC2{ std::cos(fAngle) * fRadius, std::sin(fAngle) * fRadius });
+		if (tCtx.Input.pGrid == nullptr || tCtx.Input.pGrid->Is_BlockedAt(vCandidate) == false)
+			return vCandidate;
+	}
+
+	// 벽에 둘러싸인 경우: 플레이어 발밑 (플레이어가 서 있는 칸은 이동 가능)
+	return vPlayerPos;
+}
+```
+
+</Editor>
+
+떨어질 자리는 바닥 공간에서 고리 모양으로 고른 뒤 월드로 되돌립니다. 월드에서 원으로 고르면 화면에서는 위아래로 납작하게 몰려 보이기 때문입니다. 막힌 칸이면 최대 8번 다시 뽑고, 그래도 안 되면 플레이어 발밑에 떨어뜨립니다. 플레이어가 서 있는 칸은 반드시 이동 가능하므로, 시도 횟수를 제한해도 구슬이 벽 안에 떨어지지 않습니다.
+
+</Tab>
+</Tabs>
+
+## 5. 피드백
+
+**"누가 판정하는가"를 대상마다 표로 정해 두니 구현 중 흔들리지 않았습니다.** 피격처럼 한 사람에게만 영향을 주는 결과는 그 사람의 화면이 기준이고, 구슬처럼 두 사람이 다투는 결과만 서버가 확정합니다. 이 기준이 있어서 추적 장판의 고정 위치나 줍기 신청 틱처럼 새 문제가 나와도 같은 기준으로 답할 수 있었습니다.
+
+남은 개선점입니다.
+
+- 클라이언트 판정은 조작된 클라이언트를 막지 못합니다. 지금은 학습용 2인 보스전이라 신뢰를 전제했고, 서버 검증(피해량 상한, 위치 범위 검사)은 넣지 않았습니다.
+- 플레이어 사망과 보스 사망 후 처리, 전투 종료가 아직 없습니다.
+- 구슬 신청 틱은 클라이언트 추정값이라, 전송 지연이 여유 시간(150ms)보다 크면 화면에서 주운 구슬도 서버가 거절합니다.

@@ -15,12 +15,19 @@ export const stack = [
   { group: '도구', items: ['Visual Studio', 'Nsight Systems', 'Git', 'MySQL', 'Notion'] },
 ];
 
-export type ProjectKey = 'duet' | 'naruto' | 'mullet' | 'katana';
+export type ProjectKey = 'dnf' | 'duet' | 'naruto' | 'mullet' | 'katana';
 
 export const projects: {
   key: ProjectKey; name: string; genre: string; start: string; end: string; dur: string; team: string;
-  lead: boolean; roleText: string; thumb: string; desc: string; tags: string[]; yt: string; gh: string;
+  lead: boolean; roleText: string; thumb?: string; desc: string; tags: string[]; yt?: string; gh: string;
 }[] = [
+  {
+    key: 'dnf', name: '던전앤파이터 모작', genre: '2D 액션 · 멀티플레이', start: '2026.12', end: '진행 중', dur: '진행 중', team: '팀 2명',
+    lead: false, roleText: '맵 · 보스 · 엔진 수정',
+    desc: '던전앤파이터 미궁 보스 \'저주받은 피우\'를 TCP 2인 보스전으로 다시 만들고 있습니다. 보스 규칙을 엔진과 분리된 공유 라이브러리에 두어 서버·클라이언트·툴이 같은 코드를 실행하고, 판정은 결정하는 쪽 하나에서만 하도록 책임을 나눴습니다.',
+    tags: ['DirectX 11', 'C++20', 'TCP'],
+    gh: 'https://github.com/MinGeonhee/DNF_Project',
+  },
   {
     key: 'duet', name: '듀엣 나이트 어비스 모작', genre: '3D 액션', start: '2026.02', end: '2026.04', dur: '2개월', team: '팀 6명',
     lead: true, roleText: '(프레임워크 · 셰이더 · 보스)', thumb: '/img/projects/duet.jpg',

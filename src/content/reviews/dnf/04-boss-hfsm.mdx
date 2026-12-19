@@ -1,0 +1,328 @@
+---
+project: dnf
+order: 4
+title: 보스 계층형 상태 머신
+topic: 보스 AI
+chips: [HFSM, Class Template, std::optional, std::variant, Data-Driven Timeline]
+lineage:
+  label: 듀엣 나이트 어비스 모작 — 보스 AI
+  href: /reviews/duet/07-boss-ai/
+---
+import Chips from '../../../components/Chips.astro';
+import Editor from '../../../components/Editor.astro';
+import Tabs from '../../../components/Tabs.astro';
+import Tab from '../../../components/Tab.astro';
+
+## 1. 개요
+
+<Chips items={frontmatter.chips} />
+
+보스 '저주받은 피우'의 행동을 **두 층의 상태 머신**으로 나눴습니다. 바깥 층은 전투·그로기·사망처럼 보스 전체의 상태이고, 전투 상태 안에 다시 "자리 잡기 → 패턴 실행"을 오가는 안쪽 머신이 있습니다.
+
+패턴의 내용(언제 장판을 깔고, 어디로 이동하는지)은 코드가 아니라 데이터 타임라인에 있습니다. 상태 머신은 "언제 패턴을 고르고, 언제 실행을 끝내는가"만 결정합니다.
+
+## 2. 문제
+
+> 이전 팀 프로젝트의 보스 AI는 상태 하나에 대기·이동·공격 판단이 섞여 있어서, 그로기 같은 상태를 추가하면 모든 상태의 전환 조건을 고쳐야 했습니다. 이번 보스는 패턴 실행 중에도 체력이 0이 되거나 그로기에 빠질 수 있고, 그때 실행 중이던 패턴이 깔아 둔 장판까지 정리해야 했습니다. 상태 머신은 나중에 클라이언트 캐릭터에도 쓸 수 있도록 보스를 모르는 범용 템플릿으로 만들어야 했습니다.
+
+## 3. 구조 요약
+
+<div class="tbl">
+
+| 층 | 상태 | 하는 일 |
+| --- | --- | --- |
+| 바깥 | 전투 (`CCombatState`) | 안쪽 머신을 소유하고 매 틱 진행 |
+| 바깥 | 그로기, 사망 | 전환 자리만 있음 (내용은 미구현) |
+| 안쪽 | 자리 잡기 (`CRepositionState`) | 가장 가까운 플레이어 쪽으로 걸으며 무작위 시간 대기 → 패턴 선택 |
+| 안쪽 | 실행 (`CExecuteState`) | 타임라인을 진행하며 이번 틱에 도달한 액션 실행 |
+
+</div>
+
+### 전환 규칙
+
+- 상태는 다음 상태 ID를 **돌려주기만** 하고, 실제 전환은 머신의 `Change()` 한 곳에서만 합니다.
+- 상태 밖(보스 본체)에서 온 요청은 `Request_Change()`로 예약하고, 다음 `Step()` 맨 앞에서 처리합니다.
+- 한 틱 안의 연쇄 전환은 4회로 제한해, 두 상태가 서로를 부르는 핑퐁을 막습니다.
+
+엔진에도 상태 머신이 있지만, 엔진 헤더를 쓰면 서버가 엔진에 묶입니다. 그래서 엔진의 Enter·Exit·같은 상태 재진입 규칙은 그대로 따르고, 전환 시점만 서버 결정성을 위해 다르게 만든 템플릿을 SharedLib에 새로 두었습니다.
+
+## 4. 코드 리뷰
+
+<Tabs labels={['상태 인터페이스', '머신 Step', '전환 지점', '바깥 → 안쪽', '자리 잡기', '실행 · 정리']}>
+<Tab>
+
+#### A. 요청만 하는 상태
+
+<Editor file="IState.h" fn="IState">
+
+```cpp
+template<class TContext, class TStateId>
+class IState
+{
+public:
+	virtual ~IState() = default;
+
+	virtual void                    Enter(TContext& tContext) = 0;
+
+	// 전환이 필요하면 다음 상태 ID (요청만, 직접 바꾸지 않음)
+	virtual std::optional<TStateId> Step(TContext& tContext) = 0;
+	virtual void                    Exit(TContext& tContext) = 0;
+};
+```
+
+</Editor>
+
+상태는 머신을 알지 못합니다. `Step()`이 `std::optional`로 다음 상태 ID를 돌려주면 머신이 바꿉니다. 상태가 머신의 전환 함수를 직접 부르면, 전환 도중에 지금 실행 중인 상태 객체의 `Exit()`가 불리는 재진입 문제가 생길 수 있기 때문입니다.
+
+컨텍스트와 상태 ID를 템플릿 매개변수로 받으므로, 이 파일은 보스 타입을 하나도 include하지 않습니다. 바깥 머신은 `BOSS_STATE`, 안쪽 머신은 `COMBAT_STATE`를 ID로 쓰고, 둘 다 같은 `BOSS_CONTEXT`를 컨텍스트로 씁니다.
+
+</Tab>
+<Tab>
+
+#### A. 외부 요청 우선, 같은 틱 연쇄
+
+<Editor file="CStateMachine.h" fn="Step(...)">
+
+```cpp
+template<class TContext, class TStateId>
+inline void CStateMachine<TContext, TStateId>::Step(TContext& tContext)
+{
+	if (m_Current.has_value() == false)
+		return;
+
+	// 상태밖에서 온 요청을 우선순위로
+	if (m_PendingRequest.has_value())
+	{
+		TStateId request = *m_PendingRequest;
+		m_PendingRequest.reset();
+		Change(request, tContext);
+	}
+
+	// 현재 상태 진행, 같은 틱 연쇄
+	uint32_t count{ 0 };
+	while (true)
+	{
+		std::optional<TStateId> next = m_umapStates[*m_Current].pState->Step(tContext);
+		if (next.has_value() == false)
+			break;
+		if (++count > MAX_CHAIN_PER_STEP)
+		{
+			assert(false && "CStateMachine::Step Failed, counted over");
+			break;
+		}
+
+		// 같은 상태 재진입이 막혀서 무시? 반복 탈출
+		if (Change(*next, tContext) == false)
+			break;
+	}
+}
+```
+
+</Editor>
+
+상태가 전환을 요청하면 다음 프레임이 아니라 **같은 Step 안에서** 새 상태의 `Step()`까지 돌립니다. 클라이언트 엔진은 다음 프레임에 바꿔도 티가 나지 않지만, 서버는 33ms 틱이라 전환마다 한 틱씩 늦으면 0ms 액션이 33ms씩 밀립니다.
+
+연쇄에는 상한(`MAX_CHAIN_PER_STEP = 4`)을 두었습니다. 넘으면 디버그 빌드에서 assert로 알리고, 릴리스에서는 이번 틱을 멈추고 다음 틱에 이어갑니다.
+
+</Tab>
+<Tab>
+
+#### A. 유일한 전환 지점
+
+<Editor file="CStateMachine.h" fn="Change(...)">
+
+```cpp
+template<class TContext, class TStateId>
+inline bool CStateMachine<TContext, TStateId>::Change(TStateId eNext, TContext& tContext)
+{
+	auto itr = m_umapStates.find(eNext);
+	if (itr == m_umapStates.end())
+	{
+		assert(false && "CStateMachine::Change Failed, next state was invalid");
+		return false;
+	}
+
+	// 같은상태 재진입이 불가능 하다면 무시
+	if (m_Current == eNext && itr->second.tDesc.isCanChangeSameState == false)
+		return false;
+
+	TStateId prev = *m_Current;
+	m_umapStates[*m_Current].pState->Exit(tContext);
+	m_Current = eNext;
+	m_umapStates[*m_Current].pState->Enter(tContext);
+
+	if (m_Listener != nullptr)
+		m_Listener(prev, *m_Current, tContext);
+
+	return true;
+}
+```
+
+</Editor>
+
+Exit → 현재 상태 교체 → Enter → 리스너 순서가 이 함수에만 있습니다. 보스는 리스너로 상태 변경 이벤트(`BOSS_STATE_CHANGED_EVENT`)를 냅니다. 상태 클래스마다 이벤트를 내는 코드를 넣지 않아도, 모든 전환이 빠짐없이 네트워크로 나갑니다.
+
+</Tab>
+<Tab>
+
+#### A. 전투 상태가 안쪽 머신을 소유
+
+<Editor file="BossStates.cpp" fn="CCombatState">
+
+```cpp
+CCombatState::CCombatState()
+{
+	m_Inner.Add_State(COMBAT_STATE::Reposition, std::make_unique<CRepositionState>());
+	m_Inner.Add_State(COMBAT_STATE::Execute, std::make_unique<CExecuteState>());
+}
+
+void CCombatState::Enter(BOSS_CONTEXT& tCtx)
+{
+	m_Inner.Start(COMBAT_STATE::Reposition, tCtx);
+}
+
+std::optional<BOSS_STATE> CCombatState::Step(BOSS_CONTEXT& tCtx)
+{
+	m_Inner.Step(tCtx);
+	return std::nullopt;
+}
+
+void CCombatState::Exit(BOSS_CONTEXT& tCtx)
+{
+	m_Inner.Stop(tCtx);
+}
+```
+
+</Editor>
+
+계층 구조의 핵심은 `Exit()`입니다. 전투 상태를 떠나면 안쪽 머신의 `Stop()`이 현재 안쪽 상태의 `Exit()`를 부릅니다. 그래서 바깥에서 사망으로 전환하면, 안쪽의 실행 상태가 자기가 시작한 패턴을 스스로 정리합니다.
+
+#### B. 바깥에서 오는 사망 요청
+
+<Editor file="CBoss.cpp" fn="Apply_Damage(...)">
+
+```cpp
+void CBoss::Apply_Damage(float fDamage)
+{
+	if (fDamage <= 0.f || m_tRuntime.fHp <= 0.f)
+		return;
+
+	m_tRuntime.fHp = (std::max)(0.f, m_tRuntime.fHp - fDamage);
+	if (m_tRuntime.fHp <= 0.f)
+		m_StateMachine.Request_Change(BOSS_STATE::Dead);    // 바깥 요청은 다음 Step 맨 앞에서 처리 (BOSS_STATE_CHANGED 이벤트)
+}
+```
+
+</Editor>
+
+피해는 방의 `Step()`에서 보스 판단보다 먼저 들어오므로, 체력이 0이 된 바로 그 틱의 보스 `Step()` 맨 앞에서 사망으로 바뀝니다. 다만 사망·그로기 상태는 전환 자리만 있고, 연출과 전투 종료 처리는 아직 구현하지 않았습니다.
+
+</Tab>
+<Tab>
+
+#### A. 대기 후 패턴 선택
+
+<Editor file="BossStates.cpp" fn="CRepositionState::Enter, Step">
+
+```cpp
+void CRepositionState::Enter(BOSS_CONTEXT& tCtx)
+{
+	const BOSS_RUNTIME& runtime = tCtx.Runtime;
+	std::uniform_int_distribution<uint32_t> dist(runtime.iRepositionMinTicks, runtime.iRepositionMaxTicks);
+	const uint32_t iWaitTicks = dist(tCtx.Rng);
+	m_iWaitEndTick = tCtx.Input.iTick + iWaitTicks;
+
+	MOVE_ORDER tOrder;
+	tOrder.eGoal = MOVE_GOAL::ChaseNearest;
+	tOrder.fSpeed = runtime.fWalkSpeed;
+	tOrder.fStopDist = runtime.fApproachDist;
+	tOrder.iEndTick = 0;
+	tCtx.Runtime.Mover.Order(tOrder);
+}
+
+std::optional<COMBAT_STATE> CRepositionState::Step(BOSS_CONTEXT& tCtx)
+{
+	// 기다리는 중
+	if (tCtx.Input.iTick < m_iWaitEndTick)
+		return std::nullopt;
+
+	// 고를 패턴이 있는가?
+	SELECT_CONTEXT select = Make_SelectContext(tCtx);
+	std::optional<size_t> result = tCtx.Runtime.Selector->Select(select, tCtx.Rng);
+	if (result == std::nullopt)
+		return std::nullopt;
+
+	// pattern 번호
+	size_t index = tCtx.Runtime.vecEntryToPattern[*result];
+	const COMPILED_PATTERN &pattern = tCtx.Runtime.vecPatterns[index];
+	tCtx.Runtime.iCurrentRunId = tCtx.Runtime.iNextRunId++;
+	tCtx.Runtime.Runner.Start(&pattern, tCtx.Input.iTick);
+	tCtx.vecOutEvents.push_back(PATTERN_STARTED_EVENT{ pattern.strID });	
+	return COMBAT_STATE::Execute;
+}
+```
+
+</Editor>
+
+대기 시간은 방의 시드 난수로 뽑으므로, 같은 시드면 같은 리듬으로 패턴이 나옵니다. 고를 패턴이 없으면 전환하지 않고 다음 틱에 다시 고릅니다.
+
+패턴을 시작할 때마다 **실행 번호**를 새로 붙입니다. 같은 패턴이 두 번 나와도 실행 번호는 다르므로, 장판 취소가 이전 실행의 장판까지 지우지 않습니다.
+
+</Tab>
+<Tab>
+
+#### A. 타임라인 진행
+
+<Editor file="BossStates.cpp" fn="CExecuteState::Step, Exit">
+
+```cpp
+std::optional<COMBAT_STATE> CExecuteState::Step(BOSS_CONTEXT& tCtx)
+{
+	m_vecFired.clear();
+	tCtx.Runtime.Runner.Advance(tCtx.Input.iTick, m_vecFired);
+	for (const ACTION_DATA* pAction : m_vecFired)
+		Execute_Action(*pAction, tCtx);
+
+	if (tCtx.Runtime.Runner.Is_Finished(tCtx.Input.iTick))
+	{
+		if (const COMPILED_PATTERN* pPattern = tCtx.Runtime.Runner.Get_Pattern())
+		{
+			tCtx.vecOutEvents.push_back(PATTERN_ENDED_EVENT{ pPattern->strID });
+			return COMBAT_STATE::Reposition;
+		}
+	}
+	return std::nullopt;
+}
+
+void CExecuteState::Exit(BOSS_CONTEXT& tCtx)
+{
+	if (tCtx.Runtime.Runner.Is_Finished(tCtx.Input.iTick) == false)
+	{
+		HAZARD_CANCEL_REQUEST reqeust{};
+		reqeust.iOwnerRunId = tCtx.Runtime.iCurrentRunId;
+		tCtx.vecOutRequests.push_back(reqeust);
+	}
+
+	tCtx.Runtime.Runner.Stop();
+	tCtx.Runtime.Mover.Stop();
+}
+```
+
+</Editor>
+
+타임라인 실행기(`Runner`)는 이번 틱까지 도달한 액션을 모아 줍니다. 액션은 `std::variant`이고, 종류별 처리는 방문자 구조체(`ACTION_EXECUTOR`)의 `operator()`에 있습니다. 순간이동·추적·지점 이동·정지·장판 생성·로그 6종입니다.
+
+`Exit()`는 타임라인이 **끝나지 않았을 때만** 장판 취소를 요청합니다. 정상 종료면 깔린 장판이 원래 수명대로 사라지고, 중간에 끊기면 이번 실행 번호의 장판을 한꺼번에 지웁니다. 끊긴 이유가 사망이든 그로기든 같은 코드로 처리됩니다.
+
+</Tab>
+</Tabs>
+
+## 5. 피드백
+
+**상태가 전환을 직접 하지 않게 한 결정이 계층 구조를 단순하게 만들었습니다.** 전환이 `Change()` 한 곳에만 있으니, 바깥 상태가 바뀌면 안쪽 `Exit()`가 불리는 순서가 항상 같았고, 패턴 정리 코드를 사망·그로기마다 따로 쓸 필요가 없었습니다.
+
+남은 개선점입니다.
+
+- 외부 요청은 하나만 보관합니다. 같은 틱에 그로기와 사망 요청이 함께 오면 나중 요청만 남습니다. 지금은 사망 요청만 있지만, 그로기가 구현되면 요청에 우선순위를 둬야 합니다.
+- 그로기·사망 상태의 내용과 전투 종료 처리가 아직 없습니다.
+- 상태 객체를 `unordered_map`에 보관하는데, 상태 수가 3~4개뿐이라 enum 인덱스 배열이 더 단순하고 빠릅니다.

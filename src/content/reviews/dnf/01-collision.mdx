@@ -1,0 +1,300 @@
+---
+project: dnf
+order: 1
+title: 바닥 충돌 · 슬라이딩 이동
+topic: 충돌·이동
+chips: [Slab Test, Minkowski Sum, Swept AABB, Sliding Vector, std::optional]
+lineage:
+  label: 카타나 제로 모작 — 충돌 시스템
+  href: /reviews/katana/04-collision/
+---
+import Chips from '../../../components/Chips.astro';
+import Editor from '../../../components/Editor.astro';
+import Tabs from '../../../components/Tabs.astro';
+import Tab from '../../../components/Tab.astro';
+
+## 1. 개요
+
+<Chips items={frontmatter.chips} />
+
+던전앤파이터의 전투 맵은 화면상으로는 2D지만, 캐릭터는 좌우(x)와 깊이(y)로 이루어진 바닥 평면 위를 움직입니다. 이 바닥 평면에서 캐릭터와 보스의 발밑 박스가 벽에 닿는지를 계산하는 충돌 파이프라인입니다.
+
+이동한 뒤 겹쳤는지 보는 방식 대신, 이동 경로 전체를 쓸어서(sweep) **처음 닿는 시점 t와 닿은 면의 법선**을 구합니다. 그 법선으로 남은 이동을 벽면 방향으로 투영해, 벽에 부딪혀도 멈추지 않고 벽을 따라 미끄러지게 했습니다.
+
+## 2. 문제
+
+> 이전 2D 프로젝트의 충돌은 두 박스가 겹쳤는지만 판정했습니다. 겹침만 보면 한 틱에 멀리 움직일 때 얇은 벽을 건너뛸 수 있고, 어느 면에 닿았는지도 알 수 없습니다. 이번 프로젝트는 보스가 서버에서 움직이고, 보스 기믹에는 "어느 쪽 벽에 부딪혔는가"가 필요했습니다. 그래서 축을 나눠 한 축씩 막는 간단한 방식 대신, 스윕과 슬라이딩 벡터를 단계별로 직접 구현하기로 했습니다.
+
+## 3. 구조 요약
+
+함수 다섯 개를 단계로 쌓았습니다. 각 단계는 바로 앞 단계 함수만 쓰고, 모든 함수는 상태가 없어서 같은 입력이면 항상 같은 결과를 돌려줍니다. 서버·클라이언트·툴이 같은 함수를 쓰기 때문에, 엔진 헤더 없이 표준 라이브러리만으로 만들었습니다.
+
+<div class="tbl">
+
+| 단계 | 함수 | 하는 일 |
+| --- | --- | --- |
+| 1 | `Compute_SlabInterval` | 한 축에서 선분이 띠 안에 머무는 t 구간 |
+| 2 | `Raycast_Box` | 두 축 구간을 겹쳐 선분이 박스에 처음 닿는 t와 법선 |
+| 3 | `Sweep_Box` | 민코프스키 합으로 박스 대 박스를 점 대 박스로 바꿈 |
+| 4 | `Sweep_Grid` | 지나갈 수 있는 범위의 막힌 칸 중 가장 먼저 닿는 칸 |
+| 5 | `Move_WithSlide` | 닿으면 법선 방향으로 띄우고 남은 이동을 벽면에 투영 |
+
+</div>
+
+수학 타입(`VEC2`, `AABB2`)도 직접 만들었습니다. DirectXMath·SimpleMath는 Windows·DXGI 타입을 끌고 와서 서버 쪽 경계를 깨고, 2D 몇 개 계산에는 SIMD 이득도 없습니다. DirectXCollision은 겹침 여부만 알려 주고 법선과 스윕 시점은 주지 않습니다.
+
+## 4. 코드 리뷰
+
+<Tabs labels={['실제 사용', '슬랩 구간', '레이 대 박스', '박스 스윕', '격자 스윕', '슬라이드']}>
+<Tab>
+
+보스의 이동 부품은 이번 틱에 갈 거리만 계산하고, 실제 이동은 충돌 파이프라인의 마지막 단계에 맡깁니다.
+
+#### A. 보스 이동
+
+<Editor file="CBossMover.cpp" fn="Step(...)">
+
+```cpp
+void CBossMover::Step(VEC2& vPos, VEC2 vFootSize, float fTickSec, const BOSS_STEP_INPUT& tInput)
+{
+	// ... 코드 중략 (목표 위치 결정)
+	const VEC2 vDiff = vTarget - vPos;
+	const float fDist = std::sqrt(vDiff.Dot(vDiff));
+	// ... 코드 중략
+	const float fStep = (std::min)(m_tOrder.fSpeed * fTickSec, fDist - m_tOrder.fStopDist);
+	const VEC2 vDelta = vDiff * (fStep / fDist);
+
+	const VEC2 vHalf = vFootSize * 0.5f;
+	const AABB2 tBox{ vPos - vHalf, vPos + vHalf };
+	assert(tInput.pGrid && "CBossMover::Step, grid was nullptr");
+	const MOVE_RESULT tResult = Move_WithSlide(tBox, vDelta, *tInput.pGrid);
+
+	vPos = tResult.tBox.Get_Center();
+}
+```
+
+</Editor>
+
+이동 부품은 벽을 모릅니다. 발밑 박스와 이동량만 넘기면 벽 앞에서 멈추거나 벽을 따라 미끄러진 결과가 돌아옵니다. 결과에는 부딪힌 횟수와 면의 법선도 들어 있어서, 벽 충돌 기믹이 생기면 같은 결과를 그대로 쓸 수 있습니다.
+
+</Tab>
+<Tab>
+
+축 하나만 놓고, 선분이 벽의 두 경계 사이(띠)에 머무는 t 구간을 구합니다. 2D 레이 대 박스는 이 구간 두 개의 겹침입니다.
+
+#### A. 한 축의 t 구간
+
+<Editor file="Collision.cpp" fn="Compute_SlabInterval(...)">
+
+```cpp
+std::optional<SLAB_INTERVAL> Compute_SlabInterval(float fOrigin, float fDelta, float fSlabMin, float fSlabMax)
+{
+	if (std::abs(fDelta) < PARALLEL_EPSILON)
+	{
+		// 경계 위도 밖으로 본다: 벽과 나란히 닿아 움직이는 것은 충돌이 아니다 (헤더 주석 참고)
+		if (fOrigin <= fSlabMin || fOrigin >= fSlabMax)
+			return std::nullopt;
+
+		constexpr float fInf = std::numeric_limits<float>::infinity();
+		return SLAB_INTERVAL{ -fInf , fInf };
+	}
+
+	// 시작 + t × 이동량 = 경계  →  t = (경계 - 시작) / 이동량
+	const float fT1 = (fSlabMin - fOrigin) / fDelta;
+	const float fT2 = (fSlabMax - fOrigin) / fDelta;
+	// 방향과 상관없이 작은 쪽이 진입, 큰 쪽이 이탈 (방향 분기가 필요 없다)
+	return SLAB_INTERVAL{ (std::min)(fT1, fT2), (std::max)(fT1, fT2)};
+}
+```
+
+</Editor>
+
+이동량이 0에 가까우면 나누지 않습니다. 아주 작은 수로 나누면 t가 폭발하거나 부호가 뒤집히기 때문입니다. 이때 시작점이 띠 안이면 "언제나 안", 밖이면 "닿지 않음"입니다.
+
+중요한 규칙은 **경계 위를 밖으로 보는 것**입니다. 경계 위를 "안"으로 보면, 여러 칸으로 이어진 벽을 따라 미끄러질 때 이웃 칸의 옆면 경계에 걸려 멈춥니다. 벽면에 닿은 채 나란히 움직이는 것은 파고드는 것이 아니므로 충돌이 아니라고 정의했습니다.
+
+</Tab>
+<Tab>
+
+두 축의 구간이 동시에 겹치는 구간이 박스 안에 있는 구간입니다. 진입은 늦게 들어가는 축, 이탈은 먼저 나가는 축이 정합니다.
+
+#### A. 진입 t와 법선
+
+<Editor file="Collision.cpp" fn="Raycast_Box(...)">
+
+```cpp
+std::optional<RAY_HIT> Raycast_Box(VEC2 vOrigin, VEC2 vDelta, const AABB2& tBox)
+{
+	std::optional<SLAB_INTERVAL> slabX{ Compute_SlabInterval(vOrigin.fX, vDelta.fX, tBox.vMin.fX, tBox.vMax.fX) };
+	if (!slabX)
+		return std::nullopt;
+	std::optional<SLAB_INTERVAL> slabY{ Compute_SlabInterval(vOrigin.fY, vDelta.fY, tBox.vMin.fY, tBox.vMax.fY) };
+	if (!slabY)
+		return std::nullopt;
+
+	// 두 띠에 동시에 있는 구간: 진입은 늦게 들어가는 쪽, 이탈은 먼저 나가는 쪽
+	const float fEnter = (std::max)(slabX->fEnter, slabY->fEnter);
+	const float fExit = (std::min)(slabX->fExit, slabY->fExit);
+
+	// 겹침 없음
+	if (fEnter > fExit)
+		return std::nullopt;
+
+	// 박스 안에서 출발 (또는 박스가 뒤에 있음). 둘 다 이번 이동을 막지 않는다
+	if (fEnter < 0)
+		return std::nullopt;
+
+	// 이번 틱에 안 닿음
+	if (fEnter > 1)
+		return std::nullopt;
+
+	// 법선: 진입 t를 결정한(마지막에 들어간) 축의 면. 동률이면 x.
+	VEC2 vNormal{0, 0};
+	if (slabX->fEnter >= slabY->fEnter)
+		vNormal.fX = vDelta.fX > 0.f ? -1.f : 1.f;
+	else
+		vNormal.fY = vDelta.fY > 0.f ? -1.f : 1.f;
+
+	return RAY_HIT{ fEnter, vNormal };
+}
+```
+
+</Editor>
+
+법선은 진입 t를 결정한 축, 곧 마지막에 들어간 축의 면에서 나옵니다. 모서리에 정확히 닿아 두 축의 진입 t가 같으면 x축 면으로 정했습니다. 그러면 슬라이드가 y 방향으로 이어져 결과가 한 가지로 고정됩니다.
+
+박스 안에서 출발한 경우는 막지 않습니다. 캐릭터가 어떤 이유로 벽에 끼었을 때, 걸어서 빠져나올 수 있어야 하기 때문입니다. 밀어내기가 필요해지면 별도 함수로 두기로 했습니다.
+
+</Tab>
+<Tab>
+
+움직이는 쪽도 박스라서, 박스 대 박스를 점 대 박스로 바꿔 앞 단계 함수를 그대로 씁니다.
+
+#### A. 민코프스키 합
+
+<Editor file="Collision.cpp" fn="Sweep_Box(...)">
+
+```cpp
+std::optional<RAY_HIT> Sweep_Box(const AABB2& tMover, VEC2 vDelta, const AABB2& tObstacle)
+{
+	// 민코프스키 합: 내 박스를 중심점으로 줄이고, 그만큼 장애물을 사방으로 반 크기씩 부풀린다.
+	// 중심이 부풀린 장애물에 닿는 순간 = 내 박스가 원래 장애물에 닿는 순간. t와 법선이 그대로 같다
+	VEC2 vMoverHalf{ tMover.Get_Half() };
+	VEC2 vMoverOrigin{ tMover.Get_Center() };
+
+	const AABB2 tBigger{ tObstacle.vMin - vMoverHalf, tObstacle.vMax + vMoverHalf };
+	return Raycast_Box(vMoverOrigin, vDelta, tBigger);
+}
+```
+
+</Editor>
+
+내 박스를 중심점 하나로 줄이고, 줄어든 만큼 장애물을 사방으로 부풀립니다. 중심점이 부풀린 장애물에 닿는 순간이 원래 박스끼리 닿는 순간과 같아서, t와 법선을 그대로 쓸 수 있습니다.
+
+</Tab>
+<Tab>
+
+맵의 벽은 타일 격자의 막힌 칸입니다. 이번 이동에서 지나갈 수 있는 범위의 막힌 칸만 골라 박스 스윕을 돌리고, 가장 먼저 닿는 칸을 고릅니다.
+
+#### A. 검사 범위와 가장 이른 충돌
+
+<Editor file="Collision.cpp" fn="Sweep_Grid(...)">
+
+```cpp
+std::optional<GRID_HIT> Sweep_Grid(const AABB2& tMover, VEC2 vDelta, const CTileGrid& Grid)
+{
+	// 범위를 격자 안으로 자르지 않는다: 격자 밖 칸도 검사해야 테두리가 벽이 된다
+	CELL_RANGE tRange = Grid.Get_CellRange(Get_SweepBounds(tMover, vDelta));
+	std::optional<GRID_HIT> best{};
+	for (int y = tRange.tMin.iY; y <= tRange.tMax.iY; ++y)
+	{
+		for (int x = tRange.tMin.iX; x <= tRange.tMax.iX; ++x)
+		{
+			std::optional<RAY_HIT> result{};
+			CELL_COORD tEntry{x, y};
+
+			// 벽에 안막혔으면 건너 뛰기
+			if (Grid.Is_Blocked(tEntry) == false)
+				continue;
+
+			result = Sweep_Box(tMover, vDelta, Grid.Get_CellBox(tEntry));
+			if (!result)
+				continue;
+			// 더 작을 때만 바꾼다: 같은 t면 먼저 찾은 칸 유지
+			if (!best || result.value().fT < best.value().tHit.fT)
+			{
+				best = GRID_HIT{ tEntry, *result };
+			}
+		}
+	}
+
+	return best;
+}
+```
+
+</Editor>
+
+검사 범위는 이동 전 박스와 이동 후 박스를 모두 덮는 사각형입니다(`Get_SweepBounds`). 이 범위를 격자 안으로 자르지 않은 것이 핵심입니다. 격자 밖 칸은 막힌 칸으로 답하기 때문에, 방 테두리에 벽 칸을 따로 칠하지 않아도 테두리가 벽이 됩니다.
+
+툴의 디버그 표시도 같은 `Get_SweepBounds`를 씁니다. 검사 범위를 표시하는 코드를 따로 만들면 실제 검사 범위와 어긋날 수 있어서, 두 곳이 항상 같은 함수를 보게 했습니다.
+
+</Tab>
+<Tab>
+
+마지막 단계는 닿은 지점까지 이동한 뒤, 남은 이동에서 벽을 파고드는 성분을 빼고 다시 시도합니다.
+
+#### A. 이동과 슬라이드
+
+<Editor file="Collision.cpp" fn="Move_WithSlide(...)">
+
+```cpp
+MOVE_RESULT Move_WithSlide(const AABB2& tMover, VEC2 vDelta, const CTileGrid& Grid)
+{
+	MOVE_RESULT moveResult{};
+	AABB2 tGo(tMover);
+	VEC2 vRemain{ vDelta };
+	for (int i = 0; i < MAX_SLIDE_ITERATIONS; ++i)
+	{
+		if (vRemain.Dot(vRemain) < MIN_MOVE_LENGTH_SQ)
+			break;
+
+		std::optional<GRID_HIT> result = Sweep_Grid(tGo, vRemain, Grid);
+		if (result == std::nullopt)
+		{
+			tGo = tGo.Get_Moved(vRemain);
+			break;
+		}
+		const RAY_HIT& tHit = result.value().tHit;
+
+		// 접촉 위치까지 이동 + 법선 방향으로 SKIN_WIDTH만큼 띄운다
+		tGo = tGo.Get_Moved((vRemain* tHit.fT) + (tHit.vNormal * SKIN_WIDTH));
+		moveResult.vNormals[moveResult.iHitCount] = tHit.vNormal;
+		moveResult.vContacts[moveResult.iHitCount++] = tGo.Get_Center();
+		// 못 간 양만 남기고, 벽을 파고드는 성분(법선 성분)을 빼서 벽과 나란한 성분만 남긴다
+		vRemain *= (1.f - tHit.fT);
+		vRemain -= (vRemain.Dot(tHit.vNormal) * tHit.vNormal);
+	}
+
+	// 결과 위치는 여기서 한 번만 기록한다 (어느 길로 반복문을 나가도 빠지지 않도록)
+	moveResult.tBox = tGo;
+	return moveResult;
+}
+```
+
+</Editor>
+
+벽 앞 여유(`SKIN_WIDTH`)는 이동 방향이 아니라 **법선 방향**으로 띄웁니다. 이동 방향으로 조금 덜 가는 방식은 비스듬히 닿을수록 벽과의 간격이 줄어들어, 다음 틱에 벽 안에서 출발한 것으로 판정될 수 있습니다. 법선 방향이면 각도와 상관없이 간격이 같습니다.
+
+남은 이동은 `(1 - t)`만큼 줄인 뒤 법선 성분을 뺍니다. 모서리에서 두 벽에 연달아 닿을 수 있어 최대 3회까지 반복하고, 그래도 남은 이동은 버립니다. 다음 틱에 다시 시도하면 되기 때문에, 한 틱 안에서 끝까지 해결하려고 반복을 늘리지 않았습니다.
+
+</Tab>
+</Tabs>
+
+## 5. 피드백
+
+**경계 규칙을 먼저 문서로 정한 것이 구현을 단순하게 했습니다.** 평행할 때 경계 위는 밖, 박스 안에서 출발하면 막지 않음, 모서리 동률은 x축처럼 애매한 경우를 헤더 주석과 규칙 문서에 먼저 적고 구현했습니다. 덕분에 단계마다 기대값이 분명했고, 툴의 Simulation 탭에서 같은 함수로 이동 경로와 검사 범위를 그려 규칙대로 움직이는지 눈으로 확인할 수 있었습니다.
+
+남은 개선점입니다.
+
+- 격자 스윕은 범위 안의 막힌 칸을 모두 검사합니다. 지금 맵 크기에서는 문제가 없지만, 이동이 길어지면 칸을 따라 걷는 DDA 방식으로 바꾸는 것이 맞습니다.
+- 대각선 벽은 아직 없습니다. 필요해지면 격자 위에 선분 벽을 얹어 같은 `RAY_HIT` 형식으로 결과를 내는 방향으로 확장할 생각입니다.

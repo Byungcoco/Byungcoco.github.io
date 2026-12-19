@@ -1,0 +1,221 @@
+---
+project: dnf
+order: 3
+title: 방(Room) · 고정 틱 · 이벤트
+topic: 서버 구조
+chips: [Fixed Tick, std::variant, std::visit, Seeded RNG, Event Queue]
+lineage:
+  label: 듀엣 나이트 어비스 모작 — 이벤트 버스
+  href: /reviews/duet/08-event-bus/
+---
+import Chips from '../../../components/Chips.astro';
+import Editor from '../../../components/Editor.astro';
+import Tabs from '../../../components/Tabs.astro';
+import Tab from '../../../components/Tab.astro';
+
+## 1. 개요
+
+<Chips items={frontmatter.chips} />
+
+보스전 한 판을 **방(Room)** 하나로 표현했습니다. 방은 플레이어 슬롯, 입력, 보스, 장판, 줍기 아이템을 소유하고, 서버가 30틱(틱당 33ms)마다 `Step()`을 한 번 부릅니다.
+
+방은 화면도 네트워크도 모릅니다. 바깥에는 이번 틱에 일어난 일을 **이벤트 목록**으로만 내보내고, 서버가 그 목록을 패킷으로 바꿔 두 클라이언트에 보냅니다. 같은 방 코드를 툴의 시뮬레이션 탭에서도 그대로 돌려 패턴을 확인합니다.
+
+## 2. 문제
+
+> 이전 팀 프로젝트에서는 이벤트 버스로 시스템끼리 직접 호출하지 않게 했지만, 구독자가 언제 무엇을 받는지는 호출 순서에 따라 달라졌습니다. 이번에는 서버가 판정의 기준이 되기 때문에, **한 틱 안의 처리 순서가 항상 같고**, 같은 시드와 같은 입력이면 같은 결과가 나와야 했습니다. 또 보스는 장판이나 아이템을 직접 만들지 않고 방에 요청만 해야, 보스 코드가 방의 내부 컨테이너에 묶이지 않습니다.
+
+## 3. 구조 요약
+
+방의 한 틱은 **입력 → 보스 판단 → 오브젝트 갱신** 순서로 고정했습니다. 보스와 방 사이의 통로는 세 가지이고, 모두 `std::variant`로 종류를 닫아 두었습니다.
+
+<div class="tbl">
+
+| 통로 | 방향 | 타입 | 예 |
+| --- | --- | --- | --- |
+| 이벤트 | 방 → 바깥 | `ROOM_EVENT_DATA` (15종) | 패턴 시작, 장판 생성, 아이템 획득 |
+| 요청 | 보스 → 방 | `BOSS_REQUEST` (3종) | 장판 생성, 패턴 장판 취소, 아이템 생성 |
+| 알림 | 방 → 보스 | `BOSS_NOTICE` | 보스가 만든 아이템이 주워짐·사라짐 |
+
+</div>
+
+### 책임 분리
+
+<div class="tbl">
+
+| 대상 | 책임 |
+| --- | --- |
+| 방 | 슬롯·입력 보관, 처리 순서 고정, 장판·아이템 소유, 시드 난수 |
+| 보스 | 이번 틱에 할 일을 판단하고 이벤트와 요청만 돌려줌 |
+| 서버 | 고정 틱으로 `Step()` 호출, 이벤트를 패킷으로 바꿔 전송 |
+
+</div>
+
+## 4. 코드 리뷰
+
+<Tabs labels={['한 틱', '요청 처리', '이벤트 타입', '서버 루프']}>
+<Tab>
+
+#### A. 처리 순서
+
+<Editor file="CRoom.cpp" fn="Step()">
+
+```cpp
+void CRoom::Step()
+{
+	// 입력 → 보스 판단 → 오브젝트 갱신 순서
+	Process_PickupClaims();
+	Process_BossDamage();
+
+	if (m_pBoss != nullptr)
+	{
+		BOSS_STEP_INPUT input = { m_iTick, &m_arrJoined, &m_arrInputs, m_tDesc.pGrid, &m_vecBossNotices };
+		m_vecBossEvents.clear();
+		m_vecBossRequests.clear();
+		m_pBoss->Step(input, m_rng, m_vecBossEvents, m_vecBossRequests);
+		for (auto& event : m_vecBossEvents)
+			Push_Event(std::move(event));
+		for (auto& request : m_vecBossRequests)
+			Handle_BossRequest(request);
+	}
+	// 보스가 읽었다 (보스가 없으면 버린다). 아래 Update_Pickups의 알림은 다음 Step에 간다
+	m_vecBossNotices.clear();
+
+	Update_Hazards();
+	Update_Pickups();
+	++m_iTick;
+}
+```
+
+</Editor>
+
+줍기 신청과 보스 피해를 먼저 처리해야, 보스가 이번 틱에 "체력이 0이 됐다"거나 "아이템이 주워졌다"는 사실을 보고 판단할 수 있습니다. 보스는 방의 난수 엔진(`m_rng`)을 빌려 씁니다. 방을 만들 때 시드를 받으므로, 같은 시드로 툴에서 돌리면 서버와 같은 패턴 순서를 다시 볼 수 있습니다.
+
+알림 목록은 보스가 읽은 직후 비웁니다. 그 뒤 `Update_Pickups()`에서 생기는 만료 알림은 다음 틱에 보스에게 갑니다. 알림이 한 틱 늦게 도착하는 것을 규칙으로 정해, 같은 틱 안에서 보스가 두 번 판단하지 않게 했습니다.
+
+보스가 돌려준 이벤트와 요청을 담는 벡터는 멤버로 두고 매 틱 `clear()`만 합니다. 매 틱 새 벡터를 만들지 않으므로, 용량이 한 번 잡히면 이후에는 할당이 일어나지 않습니다.
+
+</Tab>
+<Tab>
+
+#### A. 요청 종류별 처리
+
+<Editor file="CRoom.cpp" fn="REQUEST_HANDLING, Handle_BossRequest(...)">
+
+```cpp
+namespace
+{
+	struct REQUEST_HANDLING
+	{
+		CRoom& room;
+		void operator()(const HAZARD_SPAWN_REQUEST& tSpawn) {
+			room.Spawn_Hazard(tSpawn);
+		}
+		void operator()(const HAZARD_CANCEL_REQUEST& tCancel) {
+			room.Cancel_HazardsByOwner(tCancel.iOwnerRunId);
+		}
+		void operator()(const PICKUP_SPAWN_REQUEST& tSpawn) {
+			room.Spawn_Pickup(tSpawn, true);
+		}
+	};
+}
+
+void CRoom::Handle_BossRequest(const BOSS_REQUEST& tRequest)
+{
+	std::visit(REQUEST_HANDLING{*this}, tRequest);
+}
+```
+
+</Editor>
+
+요청 종류마다 `operator()`를 하나씩 가진 방문자 구조체로 처리합니다. `std::visit`은 variant의 모든 타입에 맞는 함수가 있어야 컴파일되므로, 요청 종류를 추가하고 처리를 빠뜨리면 빌드에서 바로 막힙니다. `switch`와 `enum`으로 만들었다면 `default`에 묻혀 런타임에야 알 수 있는 실수입니다.
+
+장판 취소 요청은 장판 하나가 아니라 **패턴 실행 번호**를 받습니다. 패턴이 중간에 끊기면 그 실행이 만든 장판을 한꺼번에 지울 수 있어야 하기 때문입니다(보스 HFSM 문서의 Execute 상태 Exit 참고).
+
+</Tab>
+<Tab>
+
+#### A. 닫힌 이벤트 목록
+
+<Editor file="RoomEvent.h" fn="ROOM_EVENT_DATA, ROOM_EVENT">
+
+```cpp
+using ROOM_EVENT_DATA
+= std::variant<
+	PLAYER_JOINED_EVENT, PLAYER_LEFT_EVENT, LOG_EVENT, PATTERN_STARTED_EVENT,
+	PATTERN_ENDED_EVENT, BOSS_STATE_CHANGED_EVENT, BOSS_TELEPORTED_EVENT,
+	HAZARD_SPAWNED_EVENT, HAZARD_CANCELLED_EVENT,
+	PICKUP_SPAWNED_EVENT, PICKUP_TAKEN_EVENT, PICKUP_EXPIRED_EVENT,
+	PLAYER_DRAINED_EVENT, GIMMICK_GAUGE_EVENT, PLAYER_DEBUFF_EVENT
+>;
+
+struct ROOM_EVENT
+{
+	uint32_t iTick{ 0 };
+	ROOM_EVENT_DATA data;
+};
+```
+
+</Editor>
+
+이벤트는 상속 계층이 아니라 값 타입의 variant입니다. 이벤트마다 힙 할당을 하지 않고, 벡터에 그대로 쌓을 수 있습니다. 모든 이벤트에 발생 틱을 붙여서, 클라이언트가 "몇 틱에 시작한 장판인가"를 기준으로 자기 화면의 진행도를 계산할 수 있게 했습니다.
+
+서버는 이 목록을 패킷 바이트로 바꿀 때도 `std::visit`을 씁니다(`RoomEventCodec.cpp`). 이벤트를 추가하면 인코더가 컴파일되지 않으므로, "이벤트는 만들었는데 네트워크로 안 보냄"이 생기지 않습니다.
+
+</Tab>
+<Tab>
+
+#### A. 고정 틱 누적기
+
+<Editor file="DNF_Server.cpp" fn="Update_Room()">
+
+```cpp
+/* 30틱 고정. 밀린 만큼 따라잡되 한 번에 MAX_STEPS_PER_FRAME까지 */
+void Update_Room()
+{
+	if (g_Host.pRoom == nullptr)
+		return;
+
+	const ULONGLONG iNow = GetTickCount64();
+	g_Host.iAccumMs += iNow - g_Host.iLastStepMs;
+	g_Host.iLastStepMs = iNow;
+
+	std::vector<Shared::ROOM_EVENT> vecEvents;
+	int iSteps = 0;
+	while (g_Host.iAccumMs >= Shared::PIU_TICK_MS && iSteps < MAX_STEPS_PER_FRAME)
+	{
+		g_Host.pRoom->Step();
+		g_Host.iAccumMs -= Shared::PIU_TICK_MS;
+		++iSteps;
+	}
+	if (iSteps == MAX_STEPS_PER_FRAME)
+		g_Host.iAccumMs = 0;		/* 너무 밀렸으면 버린다 (따라잡느라 멈추지 않게) */
+	if (iSteps == 0)
+		return;
+
+	g_Host.pRoom->Drain_Events(vecEvents);
+	Send_RoomEvents(vecEvents);
+	Publish_RoomVars();
+}
+```
+
+</Editor>
+
+서버 루프는 지난 시간만큼 누적한 뒤, 33ms가 쌓일 때마다 `Step()`을 한 번 부릅니다. 방 안의 모든 시간은 ms가 아니라 틱 수로 계산하므로, 루프가 늦게 돌아도 방의 결과는 바뀌지 않습니다.
+
+디버거에서 멈췄다 풀리면 누적 시간이 몇 초씩 쌓입니다. 이걸 한 번에 따라잡으면 그동안 서버가 멈추므로, 한 프레임에 최대 5틱까지만 돌리고 나머지는 버립니다. 이벤트는 몇 틱을 돌았든 한 번에 모아서 보냅니다.
+
+이 서버 루프와 이벤트 인코딩 코드는 AI 코딩 도구가 작성하고, 처리 순서와 상한 규칙을 리뷰했습니다.
+
+</Tab>
+</Tabs>
+
+## 5. 피드백
+
+**처리 순서를 한 함수에 적어 둔 것이 가장 효과가 컸습니다.** "줍기 → 피해 → 보스 → 장판·아이템 갱신"이 `Step()` 한 곳에 보이니, 알림이 한 틱 늦게 도착하는 이유 같은 질문에 코드만 보고 답할 수 있었습니다.
+
+남은 개선점입니다.
+
+- 서버의 방 호스트는 전역 하나(`g_Host`)라서 방이 하나뿐입니다. 방을 여러 개 돌리려면 호스트를 방 단위 객체로 묶어야 합니다.
+- 이벤트는 발생한 순간에만 보냅니다. 보스전 도중에 들어온 클라이언트에게 이미 깔린 장판과 아이템을 알려 주는 처리는 아직 정리하지 않았습니다.
+- 플레이어와 보스의 사망은 아직 구현하지 않았습니다.

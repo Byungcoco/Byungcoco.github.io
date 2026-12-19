@@ -7,7 +7,7 @@ const lin = z.object({ label: z.string(), href: z.string().optional() });
 const reviews = defineCollection({
   loader: glob({ pattern: '**/*.mdx', base: './src/content/reviews' }),
   schema: z.object({
-    project: z.enum(['duet', 'naruto', 'mullet', 'katana']),
+    project: z.enum(['dnf', 'duet', 'naruto', 'mullet', 'katana']),
     order: z.number(), // 프로젝트 안에서의 순서 (이전/다음 글, 목차 드롭다운)
     title: z.string(),
     topic: z.string(), // 드롭다운에 보이는 짧은 분류
