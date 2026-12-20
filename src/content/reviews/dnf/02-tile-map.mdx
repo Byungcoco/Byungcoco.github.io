@@ -31,7 +31,7 @@ import Tab from '../../../components/Tab.astro';
 
 격자와 파일을 나눴습니다. 격자(`CTileGrid`)는 칸 좌표 변환과 막힘 여부만 알고, 파일 형식은 모릅니다. 맵 파일 함수는 세 층으로 나눠, 해석과 직렬화를 파일 없이 문자열만으로 테스트할 수 있게 했습니다(<FigRef n={1} />).
 
-<Fig n={1} white max={820} src="/img/reviews/dnf/02-tile-map/structure.png" caption="맵 파일의 세 층: 파일 ↔ 문자열 ↔ MAP_DATA, 서버·클라이언트·툴이 같은 함수 사용" />
+<Fig n={1} max={820} src="/img/reviews/dnf/02-tile-map/structure.png" caption="맵 파일의 세 층: 파일 ↔ 문자열 ↔ MAP_DATA, 서버·클라이언트·툴이 같은 함수 사용" />
 
 <div class="tbl">
 
