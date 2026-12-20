@@ -9,6 +9,8 @@ lineage:
   href: /reviews/mullet/04-boss-ai/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -27,7 +29,9 @@ import Tab from '../../../components/Tab.astro';
 
 ## 3. 구조 요약
 
-선택 한 번은 네 단계를 거칩니다.
+선택 한 번은 네 단계를 거칩니다(<FigRef n={1} />).
+
+<Fig n={1} white max={560} src="/img/reviews/dnf/05-pattern-selector/structure.png" caption="패턴 선택 흐름: 자격 후보 → 끼어들기 → 규칙 완화 → 가중치 → 기록" />
 
 <div class="tbl">
 
@@ -347,7 +351,7 @@ std::optional<CPatternSelector> CPatternSelector::Create(std::vector<PATTERN_ENT
 
 ## 5. 피드백
 
-**분포 검사에서 약 카테고리가 굶는 문제가 나왔습니다.** 강 2개, 중 2개, 약 2개(멀리 있을 때만 쓰는 P7, 가까이 있을 때만 쓰는 P12), 체력 끼어들기 2개로 테이블을 만들고, 플레이어가 가까운 문맥에서 1만 회를 돌렸습니다. 재현성과 같은 카테고리 연속 0회는 통과했지만, 약 패턴 P12는 1만 회 중 **1회**만 나왔습니다.
+**분포 검사에서 약 카테고리의 기아현상이 나왔습니다.** 강 2개, 중 2개, 약 2개(멀리 있을 때만 쓰는 P7, 가까이 있을 때만 쓰는 P12), 체력 끼어들기 2개로 테이블을 만들고, 플레이어가 가까운 문맥에서 1만 회를 돌렸습니다. 재현성과 같은 카테고리 연속 0회는 통과했지만, 약 패턴 P12는 1만 회 중 **1회**만 나왔습니다.
 
 원인은 `Record()`의 라운드 완료 판단입니다. 약 카테고리가 한 바퀴 돌았는지 볼 때, 지금 조건이 거짓이라 후보에서 빠진 P7까지 "아직 안 쓴 패턴"으로 셉니다. P7은 플레이어가 가까우면 절대 선택되지 않으므로 약 라운드가 끝나지 않고, P12는 "이번 라운드에 쓴 패턴"으로 계속 남습니다. 그런데 강·중 카테고리만으로도 Strict 규칙의 후보가 항상 있어서, P12를 다시 허용하는 IgnoreRound 단계까지 내려가지 않습니다.
 
@@ -355,6 +359,6 @@ std::optional<CPatternSelector> CPatternSelector::Create(std::vector<PATTERN_ENT
 
 남은 개선점입니다.
 
-- 위의 약 카테고리 굶음 수정.
+- 위의 약 카테고리 기아현상 수정.
 - `Record()`는 선택할 때마다 테이블 전체를 훑습니다. 패턴이 수십 개라 문제는 없지만, 카테고리별 "남은 개수"를 세어 두면 한 번의 감소로 판단할 수 있습니다.
 - 조건 문맥(`SELECT_CONTEXT`)은 체력 비율, 틱, 가장 가까운 플레이어 거리 세 가지뿐입니다. 플레이어 수나 기믹 게이지 같은 조건이 필요해지면 문맥을 늘려야 합니다.

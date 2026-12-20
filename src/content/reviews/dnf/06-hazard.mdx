@@ -9,6 +9,8 @@ lineage:
   href: /reviews/duet/04-judgement/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -27,6 +29,10 @@ import Tab from '../../../components/Tab.astro';
 
 ## 3. 구조 요약
 
+장판 데이터는 시간(틱)과 모양(바닥 위 도형) 두 갈래로 바뀌고, 판정 함수가 둘을 함께 씁니다(<FigRef n={1} />).
+
+<Fig n={1} white max={560} src="/img/reviews/dnf/06-hazard/structure.png" caption="장판 데이터에서 판정까지: 프리셋 → 틱 · 모양 → 싼 검사부터" />
+
 ### 바닥 공간
 
 월드의 깊이(y) 차이를 `FLOOR_DEPTH_SCALE`(0.3)로 나눠, 화면의 타원이 원이 되는 **정규화 바닥 공간**으로 옮겨 판정합니다. 장판 크기도 이 공간 단위로 적습니다. 0.3은 원작의 시스템 공용 경고 원 그림이 이미 세로로 약 0.29배 눌려 있는 것을 근거로 잡은 값이고, 원작 해상도 스크린샷으로 다시 측정할 예정입니다.
@@ -43,6 +49,10 @@ import Tab from '../../../components/Tab.astro';
 </div>
 
 ### 시간 단계
+
+장판은 생성 후 경과 틱만으로 단계를 정합니다(<FigRef n={2} />).
+
+<Fig n={2} white max={820} src="/img/reviews/dnf/06-hazard/phase.png" caption="장판의 시간 단계 (생성 후 경과 틱 기준)" />
 
 <div class="tbl">
 
@@ -237,7 +247,7 @@ std::optional<HAZARD_GEOMETRY> Build_HazardGeometry(const HAZARD_PRESET& tPreset
 </Tab>
 <Tab>
 
-플레이어 발밑을 따라오다 멈추는 장판과, 보스 위에서 날아와 장판 중심에 떨어지는 마름모 투사체입니다. 이 두 함수는 AI 코딩 도구에 맡기고, 고정 시점과 도착 틱 규칙을 정한 뒤 리뷰했습니다.
+플레이어 발밑을 따라오다 멈추는 장판과, 보스 위에서 날아와 장판 중심에 떨어지는 마름모 투사체입니다.
 
 #### A. 추적 후 고정
 

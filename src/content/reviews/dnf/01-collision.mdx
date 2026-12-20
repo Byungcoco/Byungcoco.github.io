@@ -9,6 +9,8 @@ lineage:
   href: /reviews/katana/04-collision/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -27,7 +29,9 @@ import Tab from '../../../components/Tab.astro';
 
 ## 3. 구조 요약
 
-함수 다섯 개를 단계로 쌓았습니다. 각 단계는 바로 앞 단계 함수만 쓰고, 모든 함수는 상태가 없어서 같은 입력이면 항상 같은 결과를 돌려줍니다. 서버·클라이언트·툴이 같은 함수를 쓰기 때문에, 엔진 헤더 없이 표준 라이브러리만으로 만들었습니다.
+함수 다섯 개를 단계로 쌓았습니다. 각 단계는 바로 앞 단계 함수만 쓰고, 모든 함수는 상태가 없어서 같은 입력이면 항상 같은 결과를 돌려줍니다. 서버·클라이언트·툴이 같은 함수를 쓰기 때문에, 엔진 헤더 없이 표준 라이브러리만으로 만들었습니다(<FigRef n={1} />).
+
+<Fig n={1} white max={760} src="/img/reviews/dnf/01-collision/structure.png" caption="바닥 충돌 파이프라인: Move_WithSlide 반복과 칸마다 호출되는 하위 단계" />
 
 <div class="tbl">
 

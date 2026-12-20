@@ -9,6 +9,8 @@ lineage:
   href: /reviews/duet/07-boss-ai/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -26,6 +28,10 @@ import Tab from '../../../components/Tab.astro';
 > 이전 팀 프로젝트의 보스 AI는 상태 하나에 대기·이동·공격 판단이 섞여 있어서, 그로기 같은 상태를 추가하면 모든 상태의 전환 조건을 고쳐야 했습니다. 이번 보스는 패턴 실행 중에도 체력이 0이 되거나 그로기에 빠질 수 있고, 그때 실행 중이던 패턴이 깔아 둔 장판까지 정리해야 했습니다. 상태 머신은 나중에 클라이언트 캐릭터에도 쓸 수 있도록 보스를 모르는 범용 템플릿으로 만들어야 했습니다.
 
 ## 3. 구조 요약
+
+바깥 머신의 전투 상태가 안쪽 머신을 통째로 소유합니다(<FigRef n={1} />).
+
+<Fig n={1} white max={820} src="/img/reviews/dnf/04-boss-hfsm/structure.png" caption="보스 계층형 상태 머신: 바깥 Combat · Groggy · Dead, 안쪽 Reposition ↔ Execute" />
 
 <div class="tbl">
 

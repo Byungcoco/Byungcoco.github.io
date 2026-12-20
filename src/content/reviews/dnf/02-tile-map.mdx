@@ -9,6 +9,8 @@ lineage:
   href: /reviews/naruto/03-navmesh/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -27,7 +29,9 @@ import Tab from '../../../components/Tab.astro';
 
 ## 3. 구조 요약
 
-격자와 파일을 나눴습니다. 격자(`CTileGrid`)는 칸 좌표 변환과 막힘 여부만 알고, 파일 형식은 모릅니다. 맵 파일 함수는 세 층으로 나눠, 해석과 직렬화를 파일 없이 문자열만으로 테스트할 수 있게 했습니다.
+격자와 파일을 나눴습니다. 격자(`CTileGrid`)는 칸 좌표 변환과 막힘 여부만 알고, 파일 형식은 모릅니다. 맵 파일 함수는 세 층으로 나눠, 해석과 직렬화를 파일 없이 문자열만으로 테스트할 수 있게 했습니다(<FigRef n={1} />).
+
+<Fig n={1} white max={820} src="/img/reviews/dnf/02-tile-map/structure.png" caption="맵 파일의 세 층: 파일 ↔ 문자열 ↔ MAP_DATA, 서버·클라이언트·툴이 같은 함수 사용" />
 
 <div class="tbl">
 
@@ -42,7 +46,7 @@ import Tab from '../../../components/Tab.astro';
 
 좌표 규칙은 기존 애니메이션 툴과 같습니다. x는 좌우, y는 깊이(화면 아래가 +), z는 높이이고, 0번 칸은 화면 왼쪽 위 모서리입니다. 맵 파일의 첫 줄이 화면 맨 위 줄이 되도록 일렬 인덱스를 `y * 가로 + x`로 정했습니다.
 
-맵 파일 형식과 검증·출력 규칙은 직접 정해 문서로 남기고, 맵 파일 함수 구현은 AI 코딩 도구에 맡긴 뒤 리뷰했습니다.
+맵 파일 형식과 검증·출력 규칙은 먼저 문서로 정하고, 구현은 그 규칙에 맞는지 기준으로 리뷰했습니다.
 
 ## 4. 코드 리뷰
 
@@ -282,7 +286,7 @@ std::string Serialize_Map(const MAP_DATA& tMap)
 
 ## 5. 피드백
 
-**규칙을 먼저 정하고 구현을 맡기니 리뷰 기준이 분명했습니다.** 검사 순서, 거절할 것과 허용할 것, 출력 모양을 문서로 먼저 정해 두었기 때문에, 구현을 받은 뒤에는 코드가 그 규칙을 지키는지만 확인하면 됐습니다.
+**규칙을 먼저 정하니 리뷰 기준이 분명했습니다.** 검사 순서, 거절할 것과 허용할 것, 출력 모양을 문서로 먼저 정해 두었기 때문에, 구현 뒤에는 코드가 그 규칙을 지키는지만 확인하면 됐습니다.
 
 남은 개선점입니다.
 

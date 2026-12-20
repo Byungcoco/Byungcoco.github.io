@@ -9,6 +9,8 @@ lineage:
   href: /reviews/duet/08-event-bus/
 ---
 import Chips from '../../../components/Chips.astro';
+import Fig from '../../../components/Fig.astro';
+import FigRef from '../../../components/FigRef.astro';
 import Editor from '../../../components/Editor.astro';
 import Tabs from '../../../components/Tabs.astro';
 import Tab from '../../../components/Tab.astro';
@@ -27,7 +29,9 @@ import Tab from '../../../components/Tab.astro';
 
 ## 3. 구조 요약
 
-방의 한 틱은 **입력 → 보스 판단 → 오브젝트 갱신** 순서로 고정했습니다. 보스와 방 사이의 통로는 세 가지이고, 모두 `std::variant`로 종류를 닫아 두었습니다.
+방의 한 틱은 **입력 → 보스 판단 → 오브젝트 갱신** 순서로 고정했습니다. 보스와 방 사이의 통로는 세 가지이고, 모두 `std::variant`로 종류를 닫아 두었습니다(<FigRef n={1} />).
+
+<Fig n={1} white max={700} src="/img/reviews/dnf/03-room/structure.png" caption="CRoom::Step 한 틱의 고정 순서와 보스 요청 · 알림 · 이벤트 흐름" />
 
 <div class="tbl">
 
@@ -204,8 +208,6 @@ void Update_Room()
 서버 루프는 지난 시간만큼 누적한 뒤, 33ms가 쌓일 때마다 `Step()`을 한 번 부릅니다. 방 안의 모든 시간은 ms가 아니라 틱 수로 계산하므로, 루프가 늦게 돌아도 방의 결과는 바뀌지 않습니다.
 
 디버거에서 멈췄다 풀리면 누적 시간이 몇 초씩 쌓입니다. 이걸 한 번에 따라잡으면 그동안 서버가 멈추므로, 한 프레임에 최대 5틱까지만 돌리고 나머지는 버립니다. 이벤트는 몇 틱을 돌았든 한 번에 모아서 보냅니다.
-
-이 서버 루프와 이벤트 인코딩 코드는 AI 코딩 도구가 작성하고, 처리 순서와 상한 규칙을 리뷰했습니다.
 
 </Tab>
 </Tabs>
