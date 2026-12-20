@@ -14,11 +14,15 @@ const noteGroups = noteSeries.map((s) => {
   return { ...s, count: list.length, thumb };
 });
 const firstReview = (key: string) => reviews.find((r) => r.data.project === key);
+const FEATURED = 'dnf';
+const featured = projects.filter((p) => p.key === FEATURED);
+const learning = projects.filter((p) => p.key !== FEATURED);
 ---
 <Base title="강병준 · 게임 클라이언트 프로그래머">
 <div class="page" id="page">
 <nav class="toc" aria-label="섹션 이동">
   <a class="navlink on" href="#about"><span class="lbl">소개</span><span class="ln"></span></a>
+  <a class="navlink" href="#current"><span class="lbl">진행 중</span><span class="ln"></span></a>
   <a class="navlink" href="#career"><span class="lbl">경력</span><span class="ln"></span></a>
   <a class="navlink" href="#projects"><span class="lbl">학습 프로젝트</span><span class="ln"></span></a>
   <a class="navlink" href="#notes"><span class="lbl">학습 노트</span><span class="ln"></span></a>
@@ -75,6 +79,33 @@ const firstReview = (key: string) => reviews.find((r) => r.data.project === key)
   </div>
 </section>
 
+<section id="current" aria-label="진행 중인 프로젝트" class="sec">
+  <h2 class="sechead">진행 중인 프로젝트</h2>
+  <h3 class="subhead">진행 중인 프로젝트</h3>
+  <ol class="plist">
+    {featured.map((p) => {
+      const r = firstReview(p.key);
+      return (
+        <li class="entry">
+          <span class="side"><span>{p.start}</span><span>{p.end === p.dur ? `~${p.end}` : `~${p.end} (${p.dur})`}</span><span class="team">{p.team}</span></span>
+          <div class="main">
+            <span class="ptitle"><span class="etitle">{p.name}</span><span class="genre">{p.genre}</span></span>
+            <span class="role">{p.lead && <><strong class="lead">팀장</strong> </>}{p.roleText}</span>
+            {p.thumb && <img class="thumb" src={p.thumb} alt={`${p.name} 플레이 화면`} loading="lazy" />}
+            <span class="desc">{p.desc}</span>
+            <span class="tags">{p.tags.map((t) => <span class="pill">{t}</span>)}</span>
+            {r && <a class="review" href={`/reviews/${p.key}/`}>코드 리뷰 보기 <span aria-hidden="true">→</span></a>}
+            <span class="acts">
+              {p.yt && <a class="act" href={p.yt} target="_blank" rel="noopener" aria-label={`${p.name} 플레이 영상 (YouTube)`}><Icon name="youtube" /></a>}
+              <a class="act" href={p.gh} target="_blank" rel="noopener" aria-label={`${p.name} 소스 코드 (GitHub)`}><Icon name="github" /></a>
+            </span>
+          </div>
+        </li>
+      );
+    })}
+  </ol>
+</section>
+
 <section id="career" aria-label="경력" class="sec">
   <h2 class="sechead">경력</h2>
   <h3 class="subhead">경력</h3>
@@ -119,7 +150,7 @@ const firstReview = (key: string) => reviews.find((r) => r.data.project === key)
   <h2 class="sechead">학습 프로젝트</h2>
   <h3 class="subhead">학습 프로젝트</h3>
   <ol class="plist">
-    {projects.map((p) => {
+    {learning.map((p) => {
       const r = firstReview(p.key);
       return (
         <li class="entry">
