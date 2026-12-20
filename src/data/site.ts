@@ -23,7 +23,7 @@ export const projects: {
 }[] = [
   {
     key: 'dnf', name: '던전앤파이터 모작', genre: '2D 액션 · 멀티플레이', start: '2026.12', end: '진행 중', dur: '진행 중', team: '팀 2명',
-    lead: false, roleText: '맵 · 보스 · 엔진 수정',
+    lead: false, roleText: '맵 · 보스 · 엔진 수정', thumb: '/img/projects/dnf.jpg',
     desc: '던전앤파이터 미궁 보스 \'저주받은 피우\'를 TCP 2인 보스전으로 다시 만들고 있습니다. 보스 규칙을 엔진과 분리된 공유 라이브러리에 두어 서버·클라이언트·툴이 같은 코드를 실행하고, 판정은 결정하는 쪽 하나에서만 하도록 책임을 나눴습니다.',
     tags: ['DirectX 11', 'C++20', 'TCP'],
     yt: 'https://www.youtube.com/playlist?list=PLEGL2pkffJXY', gh: 'https://github.com/MinGeonhee/DNF_Project',
