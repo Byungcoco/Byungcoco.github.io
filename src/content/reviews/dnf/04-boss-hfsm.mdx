@@ -245,16 +245,24 @@ void CRepositionState::Enter(BOSS_CONTEXT& tCtx)
 	const uint32_t iWaitTicks = dist(tCtx.Rng);
 	m_iWaitEndTick = tCtx.Input.iTick + iWaitTicks;
 
-	MOVE_ORDER tOrder;
-	tOrder.eGoal = MOVE_GOAL::ChaseNearest;
-	tOrder.fSpeed = runtime.fWalkSpeed;
-	tOrder.fStopDist = runtime.fApproachDist;
-	tOrder.iEndTick = 0;
-	tCtx.Runtime.Mover.Order(tOrder);
+	// 패턴 끝 동작(클라 클립)이 끝날 때까지 서 있다가 걷기 시작 (Step)
+	m_iWalkStartTick = tCtx.Input.iTick + runtime.iRecoverTicks;
+	m_isWalking = false;
 }
 
 std::optional<COMBAT_STATE> CRepositionState::Step(BOSS_CONTEXT& tCtx)
 {
+	if (!m_isWalking && tCtx.Input.iTick >= m_iWalkStartTick)
+	{
+		MOVE_ORDER tOrder;
+		tOrder.eGoal = MOVE_GOAL::ChaseNearest;
+		tOrder.fSpeed = tCtx.Runtime.fWalkSpeed;
+		tOrder.fStopDist = tCtx.Runtime.fApproachDist;
+		tOrder.iEndTick = 0;
+		tCtx.Runtime.Mover.Order(tOrder);
+		m_isWalking = true;
+	}
+
 	// 기다리는 중
 	if (tCtx.Input.iTick < m_iWaitEndTick)
 		return std::nullopt;
@@ -269,6 +277,9 @@ std::optional<COMBAT_STATE> CRepositionState::Step(BOSS_CONTEXT& tCtx)
 	size_t index = tCtx.Runtime.vecEntryToPattern[*result];
 	const COMPILED_PATTERN &pattern = tCtx.Runtime.vecPatterns[index];
 	tCtx.Runtime.iCurrentRunId = tCtx.Runtime.iNextRunId++;
+	tCtx.Runtime.vecRecentRandom.clear();
+	tCtx.Runtime.vecLaneGroups.clear();
+	tCtx.Runtime.vecRecentLanes.clear();
 	tCtx.Runtime.Runner.Start(&pattern, tCtx.Input.iTick);
 	tCtx.vecOutEvents.push_back(PATTERN_STARTED_EVENT{ pattern.strID });	
 	return COMBAT_STATE::Execute;
@@ -277,7 +288,7 @@ std::optional<COMBAT_STATE> CRepositionState::Step(BOSS_CONTEXT& tCtx)
 
 </Editor>
 
-대기 시간은 방의 시드 난수로 뽑으므로, 같은 시드면 같은 리듬으로 패턴이 나옵니다. 고를 패턴이 없으면 전환하지 않고 다음 틱에 다시 고릅니다.
+상태에 들어오자마자 걷지 않고, 앞 패턴의 끝 동작이 끝날 틱(`iRecoverTicks`)까지 서 있다가 걷기 시작합니다. 대기 시간은 방의 시드 난수로 뽑으므로, 같은 시드면 같은 리듬으로 패턴이 나옵니다. 고를 패턴이 없으면 전환하지 않고 다음 틱에 다시 고릅니다.
 
 패턴을 시작할 때마다 **실행 번호**를 새로 붙입니다. 같은 패턴이 두 번 나와도 실행 번호는 다르므로, 장판 취소가 이전 실행의 장판까지 지우지 않습니다.
 
@@ -323,7 +334,7 @@ void CExecuteState::Exit(BOSS_CONTEXT& tCtx)
 
 </Editor>
 
-타임라인 실행기(`Runner`)는 이번 틱까지 도달한 액션을 모아 줍니다. 액션은 `std::variant`이고, 종류별 처리는 방문자 구조체(`ACTION_EXECUTOR`)의 `operator()`에 있습니다. 순간이동·추적·지점 이동·정지·장판 생성·로그 6종입니다.
+타임라인 실행기(`Runner`)는 이번 틱까지 도달한 액션을 모아 줍니다. 액션은 `std::variant`이고, 종류별 처리는 방문자 구조체(`ACTION_EXECUTOR`)의 `operator()`에 있습니다. 순간이동·추적·지점 이동·정지·장판 생성·맵 채우기·무작위 대기·기믹 신호·로그 9종입니다.
 
 `Exit()`는 타임라인이 **끝나지 않았을 때만** 장판 취소를 요청합니다. 정상 종료면 깔린 장판이 원래 수명대로 사라지고, 중간에 끊기면 이번 실행 번호의 장판을 한꺼번에 지웁니다. 끊긴 이유가 사망이든 그로기든 같은 코드로 처리됩니다.
 

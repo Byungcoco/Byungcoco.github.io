@@ -80,7 +80,7 @@ void CPiuArena::Update_Hazards(float DT)
 			/* 판정은 내 캐릭터만 (D14). 나에게 안 보이는 장판은 나를 때리지 않음 */
 			if (optMe && iMySlot != Shared::INVALID_SLOT && Is_VisibleToMe(tView.iVisibleMask))
 			{
-				const Shared::HAZARD_TARGET tTarget{ optMe->vPos, PLAYER_RADIUS, optMe->fHeight };
+				const Shared::HAZARD_TARGET tTarget{ optMe->vPos, Get_Player().fRadius, optMe->fHeight };
 				if (Shared::Is_HitByHazard(*tView.pHazard, tView.tGeometry, iTick, tTarget))
 					Apply_Damage(tView.pHazard->tData.fDamage);
 			}
@@ -108,16 +108,16 @@ void CPiuArena::Update_Hazards(float DT)
 void CPiuArena::Update_BossHit()
 {
 	/* 내 anim 값이 바뀌었고 평타 상태면 = 한 타가 막 시작됨 (CPlayerState::Play_Clip이 씀) */
-	// ... 코드 중략 (공격 시작 감지, 보스 생존·높이 확인)
+	// ... 코드 중략 (공격 시작 감지, 보스 생존·높이 확인, tPlayer = Get_Player())
 
 	/* 바라보는 쪽 앞에 있는지 (원본 그림은 오른쪽을 봄. 왼쪽을 보면 RIGHT 축이 -X) */
 	const bool	isLeft	= m_pLocalPlayer->Get_Component<CTransform>()->Get_State_ToStore(STATE::RIGHT).x < 0.f;
 	const float	fFront	= (m_vBossPos.fX - optMe->vPos.fX) * (isLeft ? -1.f : 1.f);
-	if (fFront < -HIT_BACK || fFront > HIT_FRONT) return;
-	if (std::abs(m_vBossPos.fY - optMe->vPos.fY) > HIT_DEPTH) return;
+	if (fFront < -tPlayer.fHitBack || fFront > tPlayer.fHitFront) return;
+	if (std::abs(m_vBossPos.fY - optMe->vPos.fY) > tPlayer.fHitDepth) return;
 
 	/* 누적값이라 같은 값이 여러 번 가도 서버는 늘어난 만큼만 반영 (E0) */
-	m_varBossDamage += BOSS_HIT_DAMAGE;
+	m_varBossDamage += tPlayer.iHitDamage;
 }
 ```
 
@@ -167,13 +167,14 @@ void CPiuArena::Update_Pickups(float DT)
 	for (PICKUP_VIEW& tView : m_vecPickups)
 	{
 		tView.fAge += DT;
+		// ... 코드 중략 (보스에게 흡수되는 중이면 건너뜀)
 
 		if (tView.isClaimed || !optMe || iMySlot == Shared::INVALID_SLOT || !Is_VisibleToMe(tView.iVisibleMask)) continue;
-		if (tView.fAge < PICKUP_FLIGHT_SEC) continue;		/* 날아가는 동안은 못 주움 */
+		if (tView.fAge < tView.pPickup->tData.iSpawnFlightMs * 0.001f) continue;		/* 날아가는 동안은 못 주움 */
 		if (m_fReviveLeft > 0.f) continue;
 
 		/* 감지는 내 위치로, 확정은 서버 (D37) : 신청 ID와 그때의 방 틱을 변수로 보냄 */
-		if (Shared::Is_TouchingPickup(*tView.pPickup, tView.vPos, optMe->vPos, PLAYER_RADIUS))
+		if (Shared::Is_TouchingPickup(*tView.pPickup, tView.vPos, optMe->vPos, Get_Player().fRadius))
 		{
 			tView.isClaimed		= true;
 			m_varInputTick		= Get_EstimatedRoomTick();

@@ -37,8 +37,8 @@ import Tab from '../../../components/Tab.astro';
 
 | 통로 | 방향 | 타입 | 예 |
 | --- | --- | --- | --- |
-| 이벤트 | 방 → 바깥 | `ROOM_EVENT_DATA` (15종) | 패턴 시작, 장판 생성, 아이템 획득 |
-| 요청 | 보스 → 방 | `BOSS_REQUEST` (3종) | 장판 생성, 패턴 장판 취소, 아이템 생성 |
+| 이벤트 | 방 → 바깥 | `ROOM_EVENT_DATA` (17종) | 패턴 시작, 장판 생성, 아이템 획득 |
+| 요청 | 보스 → 방 | `BOSS_REQUEST` (4종) | 장판 생성, 패턴 장판 취소, 아이템 생성 · 치우기 |
 | 알림 | 방 → 보스 | `BOSS_NOTICE` | 보스가 만든 아이템이 주워짐·사라짐 |
 
 </div>
@@ -121,6 +121,9 @@ namespace
 		void operator()(const PICKUP_SPAWN_REQUEST& tSpawn) {
 			room.Spawn_Pickup(tSpawn, true);
 		}
+		void operator()(const PICKUP_CANCEL_REQUEST& tCancel) {
+			room.Cancel_PickupsByTag(tCancel.iTagMin, tCancel.iTagMax);
+		}
 	};
 }
 
@@ -150,7 +153,8 @@ using ROOM_EVENT_DATA
 	PATTERN_ENDED_EVENT, BOSS_STATE_CHANGED_EVENT, BOSS_TELEPORTED_EVENT,
 	HAZARD_SPAWNED_EVENT, HAZARD_CANCELLED_EVENT,
 	PICKUP_SPAWNED_EVENT, PICKUP_TAKEN_EVENT, PICKUP_EXPIRED_EVENT,
-	PLAYER_DRAINED_EVENT, GIMMICK_GAUGE_EVENT, PLAYER_DEBUFF_EVENT
+	PLAYER_DRAINED_EVENT, GIMMICK_GAUGE_EVENT, PLAYER_DEBUFF_EVENT,
+	TETHER_STATE_EVENT, TETHER_JUDGED_EVENT
 >;
 
 struct ROOM_EVENT
